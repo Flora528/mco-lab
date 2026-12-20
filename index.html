@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f7b6c">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="多铜氧化酶实验台">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<title>多铜氧化酶实验台 · 进度与记录</title>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="styles.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🧪</text></svg>">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <div class="logo">🧪</div>
+    <div>
+      <h1>多铜氧化酶实验台</h1>
+      <p class="sub" id="metaLine"></p>
+    </div>
+  </div>
+  <div class="overall">
+    <div class="overall-text">
+      <span class="overall-label">总进度</span>
+      <span class="overall-num"><b id="doneCount">0</b> / <span id="totalCount">0</span> 步</span>
+    </div>
+    <div class="bar"><i id="overallBar" style="width:0%"></i></div>
+    <div class="save-state" id="saveState">初始化…</div>
+  </div>
+</header>
+
+<nav class="tabs" id="tabs">
+  <button data-tab="next" class="active">今日下一步</button>
+  <button data-tab="flow">实验流程</button>
+  <button data-tab="doc">手册原文</button>
+  <button data-tab="records">数据记录</button>
+  <button data-tab="params">参数补录</button>
+  <button data-tab="edit">编辑文档</button>
+  <button data-tab="anomaly">异常记录</button>
+  <button data-tab="data">数据管理</button>
+</nav>
+
+<main>
+  <section id="view-next" class="view active"></section>
+  <section id="view-flow" class="view"></section>
+  <section id="view-doc" class="view"></section>
+  <section id="view-records" class="view"></section>
+  <section id="view-params" class="view"></section>
+  <section id="view-edit" class="view"></section>
+  <section id="view-anomaly" class="view"></section>
+  <section id="view-data" class="view"></section>
+</main>
+
+<footer class="footer">
+  <span>内容来源：实验过程.md（原文完整呈现）· 进度与记录自动保存到本机</span>
+</footer>
+
+<div id="toast" class="toast"></div>
+<script src="data.js"></script>
+<script src="doc-default.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -161,11 +161,12 @@
 
   /* ---------- 用量计算：默认参数与数据规整 ---------- */
   function defaultCalc() {
+    var cuId = uid(), mnId = uid(), condId = uid();
     return {
-      conditions: [{ id: uid(), name: "条件1（示例，请改）", cu: "0.25", mn: "0.1", reps: "1" }],
+      conditions: [{ id: condId, name: "条件1（示例，请改）", cu: "0.25", mn: "0.1", reps: "1", cuStockId: cuId, mnStockId: mnId }],
+      cuStocks: [{ id: cuId, label: "Cu 母液1", conc: "0.25", unit: "M" }],
+      mnStocks: [{ id: mnId, label: "Mn 母液1", conc: "0.1", unit: "M" }],
       finalUnit: "mM",
-      cuStock: "0.25", cuStockUnit: "M",
-      mnStock: "0.1", mnStockUnit: "M",
       cultureVol: "100",
       starterMode: "shared",
       smallVolume: "5",
@@ -192,21 +193,57 @@
     };
   }
 
+  function normalizeStocks(raw, fallbackConc, fallbackLabel) {
+    if (Array.isArray(raw)) {
+      var list = raw.map(function (x, i) {
+        return {
+          id: (x && x.id) || uid(),
+          label: (x && x.label != null) ? String(x.label) : fallbackLabel + (i + 1),
+          conc: (x && x.conc != null) ? String(x.conc) : "",
+          unit: (x && x.unit && ["M", "mM", "µM"].indexOf(String(x.unit)) >= 0) ? String(x.unit) : "M"
+        };
+      });
+      if (list.length) return list;
+    }
+    return null;
+  }
+
   function normalizeCalc(raw) {
     var c = defaultCalc();
     if (!raw || typeof raw !== "object") return c;
     Object.keys(c).forEach(function (k) {
-      if (k === "conditions" || k === "lysisRecipe") return;
+      if (k === "conditions" || k === "lysisRecipe" || k === "cuStocks" || k === "mnStocks") return;
       if (raw[k] !== undefined && raw[k] !== null && typeof raw[k] !== "object") c[k] = String(raw[k]);
     });
+
+    // 母液库：支持多个不同浓度；兼容旧版单个 cuStock / mnStock
+    var cuStocks = normalizeStocks(raw.cuStocks, "", "Cu 母液");
+    if (!cuStocks) {
+      var oldCu = raw.cuStock !== undefined && raw.cuStock !== null && String(raw.cuStock).trim() !== "" ? String(raw.cuStock) : "0.25";
+      cuStocks = [{ id: uid(), label: "Cu 母液1", conc: oldCu, unit: (raw.cuStockUnit === "M" || raw.cuStockUnit === "mM" || raw.cuStockUnit === "µM") ? raw.cuStockUnit : "M" }];
+    }
+    var mnStocks = normalizeStocks(raw.mnStocks, "", "Mn 母液");
+    if (!mnStocks) {
+      var oldMn = raw.mnStock !== undefined && raw.mnStock !== null && String(raw.mnStock).trim() !== "" ? String(raw.mnStock) : "0.1";
+      mnStocks = [{ id: uid(), label: "Mn 母液1", conc: oldMn, unit: (raw.mnStockUnit === "M" || raw.mnStockUnit === "mM" || raw.mnStockUnit === "µM") ? raw.mnStockUnit : "M" }];
+    }
+    c.cuStocks = cuStocks;
+    c.mnStocks = mnStocks;
+
     if (Array.isArray(raw.conditions)) {
       c.conditions = raw.conditions.map(function (x) {
+        var cuId = x && x.cuStockId;
+        if (!cuStocks.some(function (s) { return s.id === cuId; })) cuId = cuStocks[0].id;
+        var mnId = x && x.mnStockId;
+        if (!mnStocks.some(function (s) { return s.id === mnId; })) mnId = mnStocks[0].id;
         return {
           id: (x && x.id) || uid(),
           name: x && x.name != null ? String(x.name) : "",
           cu: x && x.cu != null ? String(x.cu) : "",
           mn: x && x.mn != null ? String(x.mn) : "",
-          reps: x && x.reps != null ? String(x.reps) : "1"
+          reps: x && x.reps != null ? String(x.reps) : "1",
+          cuStockId: cuId,
+          mnStockId: mnId
         };
       });
     }
@@ -1084,18 +1121,28 @@
   function calcModel() {
     var c = state.calc || defaultCalc();
     var v = calcNum(c.cultureVol);
-    var cuStockM = calcToM(calcNum(c.cuStock), c.cuStockUnit);
-    var mnStockM = calcToM(calcNum(c.mnStock), c.mnStockUnit);
+    var cuStocks = c.cuStocks || [], mnStocks = c.mnStocks || [];
+    function stockOf(list, id) {
+      var hit = null;
+      for (var i = 0; i < list.length; i++) if (list[i].id === id) hit = list[i];
+      return hit || list[0] || null;
+    }
     var rows = (c.conditions || []).map(function (cond) {
       var reps = Math.max(0, Math.floor(calcNum(cond.reps)));
       var cuF = calcNum(cond.cu), mnF = calcNum(cond.mn);
+      var cuS = stockOf(cuStocks, cond.cuStockId);
+      var mnS = stockOf(mnStocks, cond.mnStockId);
+      var cuStockM = cuS ? calcToM(calcNum(cuS.conc), cuS.unit) : 0;
+      var mnStockM = mnS ? calcToM(calcNum(mnS.conc), mnS.unit) : 0;
       var cuM = calcToM(cuF, c.finalUnit), mnM = calcToM(mnF, c.finalUnit);
-      var cuPer = cuStockM > 0 ? cuM / cuStockM * v * 1000 : (cuF > 0 ? NaN : 0);
-      var mnPer = mnStockM > 0 ? mnM / mnStockM * v * 1000 : (mnF > 0 ? NaN : 0);
+      var cuPer = cuF <= 0 ? 0 : (cuStockM > 0 ? cuM / cuStockM * v * 1000 : NaN);
+      var mnPer = mnF <= 0 ? 0 : (mnStockM > 0 ? mnM / mnStockM * v * 1000 : NaN);
       return {
         name: cond.name || "（未命名）", cu: cuF, mn: mnF, reps: reps,
         cuPer: cuPer, mnPer: mnPer,
-        cuTotal: cuPer * reps, mnTotal: mnPer * reps
+        cuTotal: cuPer * reps, mnTotal: mnPer * reps,
+        cuStockLabel: cuS ? (cuS.label || "Cu 母液") : "", cuStockTxt: cuS ? (calcFmt(calcNum(cuS.conc), 4) + " " + cuS.unit) : "",
+        mnStockLabel: mnS ? (mnS.label || "Mn 母液") : "", mnStockTxt: mnS ? (calcFmt(calcNum(mnS.conc), 4) + " " + mnS.unit) : ""
       };
     });
     var totalReps = 0;
@@ -1174,34 +1221,57 @@
     h += calcParam("Cu/Mn 终浓度单位", '<select class="inp" data-calc-field="finalUnit">' + ["M", "mM", "µM"].map(function (u) {
       return '<option value="' + u + '"' + (c.finalUnit === u ? " selected" : "") + ">" + u + "</option>";
     }).join("") + "</select>");
-    h += calcParam("Cu 母液浓度（你有的原液）", '<div class="calc-inline">' + calcField("cuStock") + calcUnitSelect(c.cuStockUnit, "cuStockUnit") + "</div>");
-    h += calcParam("Mn 母液浓度（你有的原液）", '<div class="calc-inline">' + calcField("mnStock") + calcUnitSelect(c.mnStockUnit, "mnStockUnit") + "</div>");
     h += calcParam("每瓶培养体积 (mL)", calcField("cultureVol"));
     h += calcParam("小摇方案", '<select class="inp" data-calc-field="starterMode"><option value="shared"' + (c.starterMode === "shared" ? " selected" : "") + '>共用 1 支实验组小摇 + 1 支空白</option><option value="each"' + (c.starterMode === "each" ? " selected" : "") + '>每个条件各 1 支小摇 + 1 支空白</option></select>');
     h += calcParam("培养基 / 溶液余量 (%)", calcField("margin"));
     h += "</div>";
-    h += '<div class="small muted" style="margin-top:8px">母液浓度填写你实际拥有的 Cu/Mn 原液浓度（量纲按金属离子计）；示例默认值来自原记录（Cu 0.25 M、Mn 0.1 M，记录本身标注存疑，请按实际修改）。</div>';
+    h += '<div class="small muted" style="margin-top:8px">Cu/Mn 母液浓度在下方“母液库”中填写，可添加多个不同浓度；示例默认值来自原记录（Cu 0.25 M、Mn 0.1 M，记录本身标注存疑，请按实际修改）。</div>';
+    h += "</div>";
+
+    // 母液库
+    h += '<div class="card"><div class="rec-head"><h3>铜 / 锰母液库（可添加多个浓度的原液）</h3></div>';
+    [["cu", "Cu 母液", c.cuStocks || []], ["mn", "Mn 母液", c.mnStocks || []]].forEach(function (g) {
+      var kind = g[0], title = g[1], list = g[2];
+      h += '<div class="calc-stock-group"><div class="rec-head" style="margin-top:10px"><b>' + title + '</b><span class="small muted">可保留多个浓度，随后在每个条件里选择</span><span class="spacer"></span><button class="btn btn-soft btn-sm" data-calc-add-stock="' + kind + '">＋ 添加 ' + title + '</button></div>';
+      list.forEach(function (s) {
+        h += '<div class="calc-stock-row">';
+        h += '<input class="inp" placeholder="名称（如 ' + title + ' 0.25M）" data-calc-stock="' + kind + '" data-stock-id="' + esc(s.id) + '" data-stock-field="label" value="' + esc(s.label) + '">';
+        h += '<input class="inp" type="number" step="any" min="0" placeholder="浓度" data-calc-stock="' + kind + '" data-stock-id="' + esc(s.id) + '" data-stock-field="conc" value="' + esc(s.conc) + '">';
+        h += '<select class="inp" data-calc-stock="' + kind + '" data-stock-id="' + esc(s.id) + '" data-stock-field="unit">' + ["M", "mM", "µM"].map(function (u) { return '<option value="' + u + '"' + (s.unit === u ? " selected" : "") + ">" + u + "</option>"; }).join("") + "</select>";
+        h += '<button class="btn btn-danger btn-sm" data-calc-del-stock="' + kind + ":" + esc(s.id) + '" title="删除此母液">✕</button>';
+        h += "</div>";
+      });
+      h += "</div>";
+    });
+    h += '<div class="small muted" style="margin-top:8px">母液浓度按金属离子计（若你标注的是盐浓度，请换算后填写）。至少保留 1 个 Cu 母液和 1 个 Mn 母液。</div>';
     h += "</div>";
 
     // 条件表
     h += '<div class="card"><div class="rec-head"><h3>本轮条件（Cu / Mn 终浓度与重复数）</h3><span class="spacer"></span>';
     h += '<button class="btn btn-soft btn-sm" data-calc-add-cond="1">＋ 添加条件</button>';
     h += '<button class="btn btn-ghost btn-sm" data-calc-add-blank="1">＋ 空白对照</button></div>';
-    h += '<div class="table-wrap"><table class="rec calc-table"><thead><tr><th>条件名称</th><th>Cu 终浓度（' + esc(c.finalUnit) + "）</th><th>Mn 终浓度（" + esc(c.finalUnit) + "）</th><th>重复数（瓶）</th><th></th></tr></thead><tbody>";
+    var stockOptions = function (list, selectedId) {
+      return list.map(function (s) {
+        return '<option value="' + esc(s.id) + '"' + (s.id === selectedId ? " selected" : "") + ">" + esc(s.label || "母液") + "（" + esc(calcFmt(calcNum(s.conc), 4) + " " + s.unit) + "）</option>";
+      }).join("");
+    };
+    h += '<div class="table-wrap"><table class="rec calc-table"><thead><tr><th>条件名称</th><th>Cu 母液（选浓度）</th><th>Cu 终浓度（' + esc(c.finalUnit) + "）</th><th>Mn 母液（选浓度）</th><th>Mn 终浓度（" + esc(c.finalUnit) + "）</th><th>重复数（瓶）</th><th></th></tr></thead><tbody>";
     if (!c.conditions.length) {
-      h += '<tr><td colspan="5" class="empty-row">还没有条件，点击“添加条件”开始</td></tr>';
+      h += '<tr><td colspan="7" class="empty-row">还没有条件，点击“添加条件”开始</td></tr>';
     }
     c.conditions.forEach(function (cond) {
       h += "<tr>";
       h += '<td><input data-calc-cond="' + esc(cond.id) + '" data-cond-field="name" value="' + esc(cond.name) + '" placeholder="如 Cu0.25-Mn0.1"></td>';
+      h += '<td><select data-calc-cond="' + esc(cond.id) + '" data-cond-field="cuStockId">' + stockOptions(c.cuStocks || [], cond.cuStockId) + "</select></td>";
       h += '<td><input type="number" step="any" min="0" data-calc-cond="' + esc(cond.id) + '" data-cond-field="cu" value="' + esc(cond.cu) + '"></td>';
+      h += '<td><select data-calc-cond="' + esc(cond.id) + '" data-cond-field="mnStockId">' + stockOptions(c.mnStocks || [], cond.mnStockId) + "</select></td>";
       h += '<td><input type="number" step="any" min="0" data-calc-cond="' + esc(cond.id) + '" data-cond-field="mn" value="' + esc(cond.mn) + '"></td>';
       h += '<td><input type="number" step="1" min="0" data-calc-cond="' + esc(cond.id) + '" data-cond-field="reps" value="' + esc(cond.reps) + '"></td>';
       h += '<td class="del"><button data-calc-del-cond="' + esc(cond.id) + '" title="删除条件">✕</button></td>';
       h += "</tr>";
     });
     h += "</tbody></table></div>";
-    h += '<div class="small muted" style="margin-top:8px">每个重复 = 1 瓶 ' + calcFmt(calcNum(c.cultureVol)) + " mL 培养液；相同条件可用“重复数”表示，不同 Cu/Mn 浓度请分成多行。空白组填 Cu=0、Mn=0。</div>";
+    h += '<div class="small muted" style="margin-top:8px">每个重复 = 1 瓶 ' + calcFmt(calcNum(c.cultureVol)) + " mL 培养液；相同条件可用“重复数”表示，不同 Cu/Mn 浓度请分成多行。空白组填 Cu=0、Mn=0。不同条件可分别选择不同浓度的 Cu/Mn 母液。</div>";
     h += "</div>";
 
     // 其他参数
@@ -1271,7 +1341,10 @@
 
     // 1. 母液
     h += '<div class="card"><h3 class="calc-h">1. 铜 / 锰母液用量（诱导阶段）</h3>';
-    h += '<div class="small muted">Cu 母液：' + esc(calcFmt(calcNum(c.cuStock)) + " " + c.cuStockUnit) + "；Mn 母液：" + esc(calcFmt(calcNum(c.mnStock)) + " " + c.mnStockUnit) + "；终浓度单位：" + esc(unit) + "；每瓶 " + calcFmt(m.v) + " mL。母液体积 = 终浓度 ÷ 母液浓度 × 每瓶体积（忽略加入体积带来的微小增量）。</div>";
+    var stockLibTxt = function (list) {
+      return (list || []).map(function (s) { return (s.label || "母液") + " " + calcFmt(calcNum(s.conc), 4) + " " + s.unit; }).join("；");
+    };
+    h += '<div class="small muted">Cu 母液库：' + esc(stockLibTxt(c.cuStocks)) + "；Mn 母液库：" + esc(stockLibTxt(c.mnStocks)) + "；终浓度单位：" + esc(unit) + "；每瓶 " + calcFmt(m.v) + " mL。每行按该条件选用的母液浓度计算：母液体积 = 终浓度 ÷ 母液浓度 × 每瓶体积（忽略加入体积带来的微小增量）。</div>";
     h += '<div class="md-table-wrap"><table class="md-table"><thead><tr><th>条件</th><th>Cu 终浓度</th><th>Mn 终浓度</th><th>重复数</th><th>Cu 母液 / 瓶</th><th>Cu 小计</th><th>Mn 母液 / 瓶</th><th>Mn 小计</th></tr></thead><tbody>';
     var cuTotal = 0, mnTotal = 0, hasBad = false;
     m.rows.forEach(function (r) {
@@ -1279,13 +1352,13 @@
       if (isFinite(r.cuTotal)) cuTotal += r.cuTotal;
       if (isFinite(r.mnTotal)) mnTotal += r.mnTotal;
       h += "<tr><td>" + esc(r.name) + "</td><td>" + calcFmt(r.cu, 3) + " " + esc(unit) + "</td><td>" + calcFmt(r.mn, 3) + " " + esc(unit) + "</td><td>" + r.reps + "</td>";
-      h += "<td>" + (isFinite(r.cuPer) ? calcFmt(r.cuPer, 2) + " µL" : "请填 Cu 母液浓度") + "</td><td>" + (isFinite(r.cuTotal) ? calcFmt(r.cuTotal, 2) + " µL" : "—") + "</td>";
-      h += "<td>" + (isFinite(r.mnPer) ? calcFmt(r.mnPer, 2) + " µL" : "请填 Mn 母液浓度") + "</td><td>" + (isFinite(r.mnTotal) ? calcFmt(r.mnTotal, 2) + " µL" : "—") + "</td></tr>";
+      h += "<td>" + (isFinite(r.cuPer) ? calcFmt(r.cuPer, 2) + " µL<br><span class='small muted'>" + esc(r.cuStockTxt) + "</span>" : "请选择 / 填写 Cu 母液浓度") + "</td><td>" + (isFinite(r.cuTotal) ? calcFmt(r.cuTotal, 2) + " µL" : "—") + "</td>";
+      h += "<td>" + (isFinite(r.mnPer) ? calcFmt(r.mnPer, 2) + " µL<br><span class='small muted'>" + esc(r.mnStockTxt) + "</span>" : "请选择 / 填写 Mn 母液浓度") + "</td><td>" + (isFinite(r.mnTotal) ? calcFmt(r.mnTotal, 2) + " µL" : "—") + "</td></tr>";
     });
     if (!m.rows.length) h += '<tr><td colspan="8">还没有条件。</td></tr>';
     h += '<tr><td colspan="5"><b>合计</b></td><td><b>' + calcUL(cuTotal) + "</b></td><td></td><td><b>" + calcUL(mnTotal) + "</b></td></tr>";
     h += "</tbody></table></div>";
-    if (hasBad) h += '<div class="calc-warn">有条件的终浓度大于 0，但母液浓度未填写；请在上方“母液与基本参数”中填写。</div>';
+    if (hasBad) h += '<div class="calc-warn">有条件的终浓度大于 0，但对应母液未填浓度；请检查“母液库”中该母液的浓度，或在条件行重新选择母液。</div>';
     h += "</div>";
 
     // 2. 离心管与耗材
@@ -1652,17 +1725,52 @@
         return;
       }
 
+      /* ---------- 用量计算：母液库增删 ---------- */
+      var calcAddStock = t.closest("[data-calc-add-stock]");
+      if (calcAddStock) {
+        var stockKind = calcAddStock.dataset.calcAddStock;
+        if (stockKind === "cu") {
+          state.calc.cuStocks.push({ id: uid(), label: "Cu 母液" + (state.calc.cuStocks.length + 1), conc: "", unit: "M" });
+        } else {
+          state.calc.mnStocks.push({ id: uid(), label: "Mn 母液" + (state.calc.mnStocks.length + 1), conc: "", unit: "M" });
+        }
+        renderCalc();
+        scheduleSave();
+        return;
+      }
+      var calcDelStock = t.closest("[data-calc-del-stock]");
+      if (calcDelStock) {
+        var dparts = (calcDelStock.dataset.calcDelStock || "").split(":");
+        var dkind = dparts[0], dsid = dparts[1];
+        var dl = dkind === "cu" ? state.calc.cuStocks : state.calc.mnStocks;
+        if (dl.length <= 1) { toast("至少保留 1 个" + (dkind === "cu" ? "Cu" : "Mn") + "母液"); return; }
+        state.calc[dkind === "cu" ? "cuStocks" : "mnStocks"] = dl.filter(function (s) { return s.id !== dsid; });
+        var rem = state.calc[dkind === "cu" ? "cuStocks" : "mnStocks"];
+        var fb = rem.length ? rem[0].id : "";
+        state.calc.conditions.forEach(function (cond) {
+          var key = dkind === "cu" ? "cuStockId" : "mnStockId";
+          if (cond[key] === dsid) cond[key] = fb;
+        });
+        renderCalc();
+        scheduleSave();
+        return;
+      }
+
       /* ---------- 用量计算：增删条件 / 配方组分 ---------- */
       var calcAddCond = t.closest("[data-calc-add-cond]");
       if (calcAddCond) {
-        state.calc.conditions.push({ id: uid(), name: "条件" + (state.calc.conditions.length + 1), cu: "0", mn: "0", reps: "1" });
+        var fcu = state.calc.cuStocks.length ? state.calc.cuStocks[0].id : "";
+        var fmn = state.calc.mnStocks.length ? state.calc.mnStocks[0].id : "";
+        state.calc.conditions.push({ id: uid(), name: "条件" + (state.calc.conditions.length + 1), cu: "0", mn: "0", reps: "1", cuStockId: fcu, mnStockId: fmn });
         renderCalc();
         scheduleSave();
         return;
       }
       var calcAddBlank = t.closest("[data-calc-add-blank]");
       if (calcAddBlank) {
-        state.calc.conditions.push({ id: uid(), name: "空白对照", cu: "0", mn: "0", reps: "1" });
+        var bcu = state.calc.cuStocks.length ? state.calc.cuStocks[0].id : "";
+        var bmn = state.calc.mnStocks.length ? state.calc.mnStocks[0].id : "";
+        state.calc.conditions.push({ id: uid(), name: "空白对照", cu: "0", mn: "0", reps: "1", cuStockId: bcu, mnStockId: bmn });
         renderCalc();
         scheduleSave();
         return;
@@ -1733,6 +1841,16 @@
     // 用量计算：基本参数
     if (t.dataset.calcField !== undefined) {
       state.calc[t.dataset.calcField] = t.value;
+      scheduleSave();
+      renderCalcResults();
+      return;
+    }
+
+    // 用量计算：母液库行
+    if (t.dataset.calcStock !== undefined && t.dataset.stockId !== undefined && t.dataset.stockField !== undefined) {
+      var stockList = t.dataset.calcStock === "cu" ? state.calc.cuStocks : state.calc.mnStocks;
+      var stockRow = (stockList || []).find(function (x) { return x.id === t.dataset.stockId; });
+      if (stockRow) stockRow[t.dataset.stockField] = t.value;
       scheduleSave();
       renderCalcResults();
       return;

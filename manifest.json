@@ -1,0 +1,16 @@
+{
+  "name": "多铜氧化酶实验台",
+  "short_name": "多铜氧化酶",
+  "description": "多铜氧化酶重组表达实验的步骤进度与数据记录（手机可用）",
+  "lang": "zh-CN",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f4f7f6",
+  "theme_color": "#0f7b6c",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+  ]
+}

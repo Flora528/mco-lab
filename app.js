@@ -108,7 +108,7 @@
   var currentTab = "next";
 
   function freshState() {
-    return { progress: {}, notes: {}, params: {}, records: {}, images: {}, anomalies: [], updatedAt: 0 };
+    return { progress: {}, notes: {}, params: {}, records: {}, images: {}, anomalies: [], calc: defaultCalc(), updatedAt: 0 };
   }
 
   var LEGACY_MAP = {
@@ -131,6 +131,7 @@
     s.records = raw.records && typeof raw.records === "object" ? raw.records : {};
     s.images = raw.images && typeof raw.images === "object" ? raw.images : {};
     s.anomalies = Array.isArray(raw.anomalies) ? raw.anomalies : [];
+    s.calc = normalizeCalc(raw.calc);
     s.updatedAt = typeof raw.updatedAt === "number" ? raw.updatedAt : 0;
 
     // 迁移旧版步骤编号（s1-1 等）到原文标题编号（p-d1-s1 等）
@@ -157,6 +158,74 @@
       .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   }
   function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
+
+  /* ---------- 用量计算：默认参数与数据规整 ---------- */
+  function defaultCalc() {
+    return {
+      conditions: [{ id: uid(), name: "条件1（示例，请改）", cu: "0.25", mn: "0.1", reps: "1" }],
+      finalUnit: "mM",
+      cuStock: "0.25", cuStockUnit: "M",
+      mnStock: "0.1", mnStockUnit: "M",
+      cultureVol: "100",
+      starterMode: "shared",
+      smallVolume: "5",
+      smallLbMin: "30",
+      smallFlaskMax: "30",
+      margin: "0",
+      iptgPer100: "47.62",
+      washCount: "1",
+      washVolPerTube: "10",
+      washTubesPerSample: "3",
+      lysisPerSample: "20",
+      lysozymePct: "1",
+      pmsfPct: "1",
+      filterVol: "8",
+      aliquotVol: "2",
+      roundTubePerSample: "3",
+      conicalTubePerSample: "2",
+      tenMlTubePerSample: "1",
+      fifteenTubePerSample: "1",
+      lysisRecipe: [
+        { id: uid(), name: "HEPES", mode: "solid", conc: "", unit: "mM", mw: "238.3", stock: "", stockUnit: "mM" },
+        { id: uid(), name: "NaCl", mode: "solid", conc: "", unit: "mM", mw: "58.44", stock: "", stockUnit: "mM" }
+      ]
+    };
+  }
+
+  function normalizeCalc(raw) {
+    var c = defaultCalc();
+    if (!raw || typeof raw !== "object") return c;
+    Object.keys(c).forEach(function (k) {
+      if (k === "conditions" || k === "lysisRecipe") return;
+      if (raw[k] !== undefined && raw[k] !== null && typeof raw[k] !== "object") c[k] = String(raw[k]);
+    });
+    if (Array.isArray(raw.conditions)) {
+      c.conditions = raw.conditions.map(function (x) {
+        return {
+          id: (x && x.id) || uid(),
+          name: x && x.name != null ? String(x.name) : "",
+          cu: x && x.cu != null ? String(x.cu) : "",
+          mn: x && x.mn != null ? String(x.mn) : "",
+          reps: x && x.reps != null ? String(x.reps) : "1"
+        };
+      });
+    }
+    if (Array.isArray(raw.lysisRecipe)) {
+      c.lysisRecipe = raw.lysisRecipe.map(function (x) {
+        return {
+          id: (x && x.id) || uid(),
+          name: x && x.name != null ? String(x.name) : "",
+          mode: x && x.mode ? String(x.mode) : "solid",
+          conc: x && x.conc != null ? String(x.conc) : "",
+          unit: x && x.unit ? String(x.unit) : "mM",
+          mw: x && x.mw != null ? String(x.mw) : "",
+          stock: x && x.stock != null ? String(x.stock) : "",
+          stockUnit: x && x.stockUnit ? String(x.stockUnit) : "mM"
+        };
+      });
+    }
+    return c;
+  }
   function fmtTime(ts) {
     var d = new Date(ts);
     if (isNaN(d.getTime())) return "";
@@ -965,6 +1034,332 @@
     view.innerHTML = html;
   }
 
+  /* ============================================================
+     本轮用量计算：离心管 / 培养基 / 溶液 / Cu、Mn 母液 / 灭菌时间
+     ============================================================ */
+  function calcNum(v) { var x = parseFloat(v); return isFinite(x) ? x : 0; }
+  function calcToM(v, unit) {
+    if (unit === "mM") return v * 1e-3;
+    if (unit === "µM" || unit === "uM") return v * 1e-6;
+    if (unit === "M") return v;
+    return v;
+  }
+  function calcFmt(x, n) {
+    if (typeof x !== "number" || !isFinite(x)) return "—";
+    if (n == null) n = 2;
+    var s = x.toFixed(n);
+    if (s.indexOf(".") >= 0) s = s.replace(/0+$/, "").replace(/\.$/, "");
+    return s;
+  }
+  function calcUL(ul) {
+    if (!isFinite(ul)) return "—";
+    if (Math.abs(ul) >= 1000) return calcFmt(ul / 1000, 3) + " mL（" + calcFmt(ul, 1) + " µL）";
+    return calcFmt(ul, 2) + " µL";
+  }
+  function calcML(ml) { return calcFmt(ml, 2) + " mL"; }
+  function calcG(g) { return g >= 1 ? calcFmt(g, 3) + " g" : calcFmt(g * 1000, 2) + " mg"; }
+  function calcCeil(x) { return x > 0 ? Math.ceil(x - 1e-9) : 0; }
+
+  function calcRecipeAmount(row, volML) {
+    if (!(volML > 0)) return "—";
+    var concStr = String(row.conc == null ? "" : row.conc).trim();
+    if (concStr === "") return "待填写工作浓度";
+    var conc = calcNum(concStr);
+    if (row.mode === "percent") {
+      return calcFmt(conc * volML / 100, 3) + " mL";
+    }
+    if (row.mode === "stock") {
+      var cf = calcToM(conc, row.unit);
+      var cs = calcToM(calcNum(row.stock), row.stockUnit);
+      if (!(cs > 0)) return "待填写母液浓度";
+      return calcUL(cf / cs * volML * 1000);
+    }
+    // 固体称量：工作浓度 (M) × 体积 (L) × 分子量 (g/mol)
+    var mw = calcNum(row.mw);
+    if (!(mw > 0)) return "待填写分子量";
+    var g = calcToM(conc, row.unit) * (volML / 1000) * mw;
+    return calcG(g);
+  }
+
+  function calcModel() {
+    var c = state.calc || defaultCalc();
+    var v = calcNum(c.cultureVol);
+    var cuStockM = calcToM(calcNum(c.cuStock), c.cuStockUnit);
+    var mnStockM = calcToM(calcNum(c.mnStock), c.mnStockUnit);
+    var rows = (c.conditions || []).map(function (cond) {
+      var reps = Math.max(0, Math.floor(calcNum(cond.reps)));
+      var cuF = calcNum(cond.cu), mnF = calcNum(cond.mn);
+      var cuM = calcToM(cuF, c.finalUnit), mnM = calcToM(mnF, c.finalUnit);
+      var cuPer = cuStockM > 0 ? cuM / cuStockM * v * 1000 : (cuF > 0 ? NaN : 0);
+      var mnPer = mnStockM > 0 ? mnM / mnStockM * v * 1000 : (mnF > 0 ? NaN : 0);
+      return {
+        name: cond.name || "（未命名）", cu: cuF, mn: mnF, reps: reps,
+        cuPer: cuPer, mnPer: mnPer,
+        cuTotal: cuPer * reps, mnTotal: mnPer * reps
+      };
+    });
+    var totalReps = 0;
+    rows.forEach(function (r) { totalReps += r.reps; });
+    var totalVol = totalReps * v;
+    var condCount = (c.conditions || []).length;
+    var nSmall = c.starterMode === "each" ? condCount + 1 : 2;
+    var smallVol = calcNum(c.smallVolume);
+    var margin = calcNum(c.margin) / 100;
+    var day1LB = Math.max(calcNum(c.smallLbMin), smallVol * nSmall) * (1 + margin);
+    var day2LB = totalVol * (1 + margin);
+    var day1FlaskMax = calcNum(c.smallFlaskMax) || 30;
+    var day1Flasks = day1LB > 0 ? Math.ceil(day1LB / day1FlaskMax) : 0;
+    var f250 = totalReps * (v > 0 ? Math.ceil(v / 100) : 0);
+    var kaSmall = smallVol * nSmall;   // 0.1% v/v → 1 µL 母液 / mL
+    var kaLarge = totalVol;            // 同上
+    var kaTotal = kaSmall + kaLarge;
+    var iptgTotal = calcNum(c.iptgPer100) * (v / 100) * totalReps;
+    var washCount = Math.floor(calcNum(c.washCount));
+    var washVol = totalReps * calcNum(c.washTubesPerSample) * washCount * calcNum(c.washVolPerTube) * (1 + margin);
+    var washNacl = washVol * 0.009;    // 0.9% w/v = 0.009 g/mL
+    var lysisVol = totalReps * calcNum(c.lysisPerSample) * (1 + margin);
+    var lysozyme = lysisVol * calcNum(c.lysozymePct) / 100 * 1000; // µL
+    var pmsf = lysisVol * calcNum(c.pmsfPct) / 100 * 1000;
+    var filterVol = calcNum(c.filterVol);
+    var aliquotVol = calcNum(c.aliquotVol);
+    var twoMlPerSample = aliquotVol > 0 ? Math.ceil(filterVol / aliquotVol - 1e-9) : 0;
+    var recipe = (c.lysisRecipe || []).map(function (r) {
+      return {
+        name: r.name || "（未命名）", mode: r.mode, conc: r.conc, unit: r.unit,
+        mw: r.mw, stock: r.stock, stockUnit: r.stockUnit, amount: calcRecipeAmount(r, lysisVol)
+      };
+    });
+    return {
+      c: c, v: v, rows: rows, totalReps: totalReps, totalVol: totalVol, condCount: condCount,
+      starterNeed: totalVol * 0.001, starterAvail: smallVol * (c.starterMode === "each" ? condCount : 1),
+      nSmall: nSmall, smallVol: smallVol, day1LB: day1LB, day2LB: day2LB,
+      day1Flasks: day1Flasks, f250: f250,
+      lb1: { nacl: day1LB / 100, peptone: day1LB / 100, yeast: day1LB / 200 },
+      lb2: { nacl: day2LB / 100, peptone: day2LB / 100, yeast: day2LB / 200 },
+      kaSmall: kaSmall, kaLarge: kaLarge, kaTotal: kaTotal, iptgTotal: iptgTotal,
+      washCount: washCount, washVol: washVol, washNacl: washNacl,
+      lysisVol: lysisVol, lysozyme: lysozyme, pmsf: pmsf,
+      filterVol: filterVol, aliquotVol: aliquotVol, twoMlPerSample: twoMlPerSample,
+      recipe: recipe,
+      round50: calcCeil(totalReps * calcNum(c.roundTubePerSample)),
+      conical50: calcCeil(totalReps * calcNum(c.conicalTubePerSample)),
+      tenMl: calcCeil(totalReps * calcNum(c.tenMlTubePerSample)),
+      fifteen: calcCeil(totalReps * calcNum(c.fifteenTubePerSample)),
+      twoMl: totalReps * twoMlPerSample,
+      flask100: day1Flasks + nSmall,
+      starterTubes: nSmall
+    };
+  }
+
+  function calcParam(label, inner) {
+    return '<div class="param"><label>' + esc(label) + "</label>" + inner + "</div>";
+  }
+  function calcField(key, step) {
+    return '<input class="inp" type="number" step="' + (step || "any") + '" min="0" data-calc-field="' + key + '" value="' + esc(state.calc[key]) + '">';
+  }
+  function calcUnitSelect(selected, field) {
+    return '<select class="inp" data-calc-field="' + field + '">' + ["M", "mM", "µM"].map(function (u) {
+      return '<option value="' + u + '"' + (selected === u ? " selected" : "") + ">" + u + "</option>";
+    }).join("") + "</select>";
+  }
+
+  function renderCalc() {
+    if (!state.calc) state.calc = defaultCalc();
+    var c = state.calc;
+    var view = document.getElementById("view-calc");
+    var h = '<div class="section-title"><h2>本轮用量计算</h2><span class="hint">输入条件与母液浓度，自动算出离心管、培养基、各种溶液和铜/锰母液用量</span></div>';
+
+    // 母液与基本参数
+    h += '<div class="card"><div class="rec-head"><h3>母液与基本参数</h3></div><div class="param-grid">';
+    h += calcParam("Cu/Mn 终浓度单位", '<select class="inp" data-calc-field="finalUnit">' + ["M", "mM", "µM"].map(function (u) {
+      return '<option value="' + u + '"' + (c.finalUnit === u ? " selected" : "") + ">" + u + "</option>";
+    }).join("") + "</select>");
+    h += calcParam("Cu 母液浓度（你有的原液）", '<div class="calc-inline">' + calcField("cuStock") + calcUnitSelect(c.cuStockUnit, "cuStockUnit") + "</div>");
+    h += calcParam("Mn 母液浓度（你有的原液）", '<div class="calc-inline">' + calcField("mnStock") + calcUnitSelect(c.mnStockUnit, "mnStockUnit") + "</div>");
+    h += calcParam("每瓶培养体积 (mL)", calcField("cultureVol"));
+    h += calcParam("小摇方案", '<select class="inp" data-calc-field="starterMode"><option value="shared"' + (c.starterMode === "shared" ? " selected" : "") + '>共用 1 支实验组小摇 + 1 支空白</option><option value="each"' + (c.starterMode === "each" ? " selected" : "") + '>每个条件各 1 支小摇 + 1 支空白</option></select>');
+    h += calcParam("培养基 / 溶液余量 (%)", calcField("margin"));
+    h += "</div>";
+    h += '<div class="small muted" style="margin-top:8px">母液浓度填写你实际拥有的 Cu/Mn 原液浓度（量纲按金属离子计）；示例默认值来自原记录（Cu 0.25 M、Mn 0.1 M，记录本身标注存疑，请按实际修改）。</div>';
+    h += "</div>";
+
+    // 条件表
+    h += '<div class="card"><div class="rec-head"><h3>本轮条件（Cu / Mn 终浓度与重复数）</h3><span class="spacer"></span>';
+    h += '<button class="btn btn-soft btn-sm" data-calc-add-cond="1">＋ 添加条件</button>';
+    h += '<button class="btn btn-ghost btn-sm" data-calc-add-blank="1">＋ 空白对照</button></div>';
+    h += '<div class="table-wrap"><table class="rec calc-table"><thead><tr><th>条件名称</th><th>Cu 终浓度（' + esc(c.finalUnit) + "）</th><th>Mn 终浓度（" + esc(c.finalUnit) + "）</th><th>重复数（瓶）</th><th></th></tr></thead><tbody>";
+    if (!c.conditions.length) {
+      h += '<tr><td colspan="5" class="empty-row">还没有条件，点击“添加条件”开始</td></tr>';
+    }
+    c.conditions.forEach(function (cond) {
+      h += "<tr>";
+      h += '<td><input data-calc-cond="' + esc(cond.id) + '" data-cond-field="name" value="' + esc(cond.name) + '" placeholder="如 Cu0.25-Mn0.1"></td>';
+      h += '<td><input type="number" step="any" min="0" data-calc-cond="' + esc(cond.id) + '" data-cond-field="cu" value="' + esc(cond.cu) + '"></td>';
+      h += '<td><input type="number" step="any" min="0" data-calc-cond="' + esc(cond.id) + '" data-cond-field="mn" value="' + esc(cond.mn) + '"></td>';
+      h += '<td><input type="number" step="1" min="0" data-calc-cond="' + esc(cond.id) + '" data-cond-field="reps" value="' + esc(cond.reps) + '"></td>';
+      h += '<td class="del"><button data-calc-del-cond="' + esc(cond.id) + '" title="删除条件">✕</button></td>';
+      h += "</tr>";
+    });
+    h += "</tbody></table></div>";
+    h += '<div class="small muted" style="margin-top:8px">每个重复 = 1 瓶 ' + calcFmt(calcNum(c.cultureVol)) + " mL 培养液；相同条件可用“重复数”表示，不同 Cu/Mn 浓度请分成多行。空白组填 Cu=0、Mn=0。</div>";
+    h += "</div>";
+
+    // 其他参数
+    h += '<details class="card calc-details"><summary>其他参数（培养基分装、洗菌、裂解、分装、耗材折算）</summary><div class="param-grid" style="margin-top:12px">';
+    h += calcParam("每管小摇 LB (mL)", calcField("smallVolume"));
+    h += calcParam("Day1 小摇 LB 最少配制量 (mL)", calcField("smallLbMin"));
+    h += calcParam("Day1 每瓶最多装 LB (mL)", calcField("smallFlaskMax"));
+    h += calcParam("IPTG 加入量 (µL / 100 mL 培养液)", calcField("iptgPer100"));
+    h += calcParam("洗菌次数", '<select class="inp" data-calc-field="washCount"><option value="1"' + (String(c.washCount) === "1" ? " selected" : "") + '>1 次</option><option value="2"' + (String(c.washCount) === "2" ? " selected" : "") + '>2 次</option></select>');
+    h += calcParam("每次每管洗涤体积 (mL)", calcField("washVolPerTube"));
+    h += calcParam("每个重复的洗涤管数", calcField("washTubesPerSample"));
+    h += calcParam("重悬 / 裂解体积 (mL / 重复)", calcField("lysisPerSample"));
+    h += calcParam("溶菌酶储备液 (% v/v)", calcField("lysozymePct"));
+    h += calcParam("PMSF 储备液 (% v/v)", calcField("pmsfPct"));
+    h += calcParam("过滤收集体积 (mL / 重复)", calcField("filterVol"));
+    h += calcParam("每支 2 mL 管分装体积 (mL)", calcField("aliquotVol"));
+    h += calcParam("50 mL 圆底管（支 / 重复）", calcField("roundTubePerSample"));
+    h += calcParam("50 mL 尖底管（支 / 重复）", calcField("conicalTubePerSample"));
+    h += calcParam("10 mL 管（支 / 重复）", calcField("tenMlTubePerSample"));
+    h += calcParam("15 mL 管（支 / 重复）", calcField("fifteenTubePerSample"));
+    h += "</div>";
+    h += '<div class="small muted" style="margin-top:10px">文档给出了 50 mL 圆底管（每 100 mL 分 3 管）、15 mL 过滤管、2 mL 分装管的用途；洗涤体积、10 mL 管数量、50 mL 尖底管数量、每支 2 mL 管装液量文档未写死，这里给了可改的默认值，请按你的实际操作调整。</div>';
+    h += "</details>";
+
+    // 裂解液配方
+    h += '<details class="card calc-details"><summary>裂解液配方（文档未给出，按实际配方填写后自动计算 HEPES、NaCl 等）</summary>';
+    h += '<div class="rec-head" style="margin-top:12px"><span class="hint">方式：固体称量 = 工作浓度 + 分子量；母液稀释 = 工作浓度 + 母液浓度；百分比 = 工作浓度按 % v/v。留空则不计算。</span><span class="spacer"></span><button class="btn btn-soft btn-sm" data-calc-add-recipe="1">＋ 添加组分</button></div>';
+    (c.lysisRecipe || []).forEach(function (r) {
+      var units = function (sel) {
+        return ["M", "mM", "µM"].map(function (u) { return '<option value="' + u + '"' + (sel === u ? " selected" : "") + ">" + u + "</option>"; }).join("");
+      };
+      h += '<div class="calc-recipe-row">';
+      h += '<input class="inp" placeholder="组分名（如 HEPES）" data-calc-recipe="' + esc(r.id) + '" data-recipe-field="name" value="' + esc(r.name) + '">';
+      h += '<select class="inp" data-calc-recipe="' + esc(r.id) + '" data-recipe-field="mode">' +
+        '<option value="solid"' + (r.mode === "solid" ? " selected" : "") + '>固体称量</option>' +
+        '<option value="stock"' + (r.mode === "stock" ? " selected" : "") + '>母液稀释</option>' +
+        '<option value="percent"' + (r.mode === "percent" ? " selected" : "") + '>百分比 % v/v</option></select>';
+      h += '<input class="inp" type="number" step="any" min="0" placeholder="工作浓度" data-calc-recipe="' + esc(r.id) + '" data-recipe-field="conc" value="' + esc(r.conc) + '">';
+      h += '<select class="inp" data-calc-recipe="' + esc(r.id) + '" data-recipe-field="unit">' + units(r.unit) + "</select>";
+      h += '<input class="inp" type="number" step="any" min="0" placeholder="分子量 g/mol（固体）" data-calc-recipe="' + esc(r.id) + '" data-recipe-field="mw" value="' + esc(r.mw) + '">';
+      h += '<input class="inp" type="number" step="any" min="0" placeholder="母液浓度（母液）" data-calc-recipe="' + esc(r.id) + '" data-recipe-field="stock" value="' + esc(r.stock) + '">';
+      h += '<select class="inp" data-calc-recipe="' + esc(r.id) + '" data-recipe-field="stockUnit">' + units(r.stockUnit) + "</select>";
+      h += '<button class="btn btn-danger btn-sm" data-calc-del-recipe="' + esc(r.id) + '">✕</button>';
+      h += "</div>";
+    });
+    h += "</details>";
+
+    h += '<div id="calcResults"></div>';
+    view.innerHTML = h;
+    renderCalcResults();
+  }
+
+  function renderCalcResults() {
+    var box = document.getElementById("calcResults");
+    if (!box) return;
+    var m = calcModel();
+    var c = m.c;
+    var unit = c.finalUnit || "mM";
+    var h = "";
+
+    h += '<div class="section-title"><h2>计算结果</h2><span class="hint">修改上方输入后结果会自动更新</span></div>';
+    h += '<div class="card calc-summary">本轮共 <b>' + m.condCount + "</b> 个条件、<b>" + m.totalReps + "</b> 个培养重复（瓶），每瓶 <b>" + calcFmt(m.v) + "</b> mL，总培养体积 <b>" + calcFmt(m.totalVol) + "</b> mL；小摇共 <b>" + m.nSmall + "</b> 支。";
+    if (m.starterNeed > m.starterAvail + 1e-9) {
+      h += '<div class="calc-warn">扩培接种需菌液约 ' + calcFmt(m.starterNeed, 2) + " mL（按 0.1% v/v，即每 100 mL 培养液 100 µL），现有实验组小摇菌液约 " + calcFmt(m.starterAvail, 2) + " mL；请增加小摇体积或管数。</div>";
+    }
+    h += "</div>";
+
+    // 1. 母液
+    h += '<div class="card"><h3 class="calc-h">1. 铜 / 锰母液用量（诱导阶段）</h3>';
+    h += '<div class="small muted">Cu 母液：' + esc(calcFmt(calcNum(c.cuStock)) + " " + c.cuStockUnit) + "；Mn 母液：" + esc(calcFmt(calcNum(c.mnStock)) + " " + c.mnStockUnit) + "；终浓度单位：" + esc(unit) + "；每瓶 " + calcFmt(m.v) + " mL。母液体积 = 终浓度 ÷ 母液浓度 × 每瓶体积（忽略加入体积带来的微小增量）。</div>";
+    h += '<div class="md-table-wrap"><table class="md-table"><thead><tr><th>条件</th><th>Cu 终浓度</th><th>Mn 终浓度</th><th>重复数</th><th>Cu 母液 / 瓶</th><th>Cu 小计</th><th>Mn 母液 / 瓶</th><th>Mn 小计</th></tr></thead><tbody>';
+    var cuTotal = 0, mnTotal = 0, hasBad = false;
+    m.rows.forEach(function (r) {
+      if (!isFinite(r.cuPer) || !isFinite(r.mnPer)) hasBad = true;
+      if (isFinite(r.cuTotal)) cuTotal += r.cuTotal;
+      if (isFinite(r.mnTotal)) mnTotal += r.mnTotal;
+      h += "<tr><td>" + esc(r.name) + "</td><td>" + calcFmt(r.cu, 3) + " " + esc(unit) + "</td><td>" + calcFmt(r.mn, 3) + " " + esc(unit) + "</td><td>" + r.reps + "</td>";
+      h += "<td>" + (isFinite(r.cuPer) ? calcFmt(r.cuPer, 2) + " µL" : "请填 Cu 母液浓度") + "</td><td>" + (isFinite(r.cuTotal) ? calcFmt(r.cuTotal, 2) + " µL" : "—") + "</td>";
+      h += "<td>" + (isFinite(r.mnPer) ? calcFmt(r.mnPer, 2) + " µL" : "请填 Mn 母液浓度") + "</td><td>" + (isFinite(r.mnTotal) ? calcFmt(r.mnTotal, 2) + " µL" : "—") + "</td></tr>";
+    });
+    if (!m.rows.length) h += '<tr><td colspan="8">还没有条件。</td></tr>';
+    h += '<tr><td colspan="5"><b>合计</b></td><td><b>' + calcUL(cuTotal) + "</b></td><td></td><td><b>" + calcUL(mnTotal) + "</b></td></tr>";
+    h += "</tbody></table></div>";
+    if (hasBad) h += '<div class="calc-warn">有条件的终浓度大于 0，但母液浓度未填写；请在上方“母液与基本参数”中填写。</div>';
+    h += "</div>";
+
+    // 2. 离心管与耗材
+    h += '<div class="card"><h3 class="calc-h">2. 离心管与容器需要量</h3>';
+    h += '<div class="md-table-wrap"><table class="md-table"><thead><tr><th>耗材</th><th>数量</th><th>计算依据 / 备注</th></tr></thead><tbody>';
+    var tubeRows = [
+      ["50 mL 圆底离心管（收菌）", m.round50, "每重复 " + calcFmt(calcNum(c.roundTubePerSample)) + " 支（文档：100 mL 培养液分装 3 管）× 总重复数 " + m.totalReps],
+      ["50 mL 尖底离心管（重悬 / 冻融 / 超声 / 4℃ 收蛋白）", m.conical50, "每重复 " + calcFmt(calcNum(c.conicalTubePerSample)) + " 支 × " + m.totalReps + "（默认含 1 支重悬/冻融/超声 + 1 支超声后转移离心；可改）"],
+      ["10 mL 离心管（样品转移）", m.tenMl, "每重复 " + calcFmt(calcNum(c.tenMlTubePerSample)) + " 支 × " + m.totalReps + "（文档列有用途但未写数量，默认 1；可改）"],
+      ["15 mL 离心管（过滤收集）", m.fifteen, "每重复 " + calcFmt(calcNum(c.fifteenTubePerSample)) + " 支 × " + m.totalReps + "（过滤收集约 " + calcFmt(m.filterVol) + " mL）"],
+      ["2 mL 离心管（滤液分装）", m.twoMl, "每重复 ceil(" + calcFmt(m.filterVol) + " mL ÷ " + calcFmt(m.aliquotVol) + " mL/支) = " + m.twoMlPerSample + " 支 × " + m.totalReps + "（分装体积默认 2 mL/支，可改）"],
+      ["接菌管（小摇）", m.starterTubes, c.starterMode === "each" ? "每个条件 1 支 + 1 支空白 = " + m.starterTubes : "1 支实验组 + 1 支空白 = 2 支"],
+      ["100 mL 锥形瓶（Day1 小摇 LB）", m.day1Flasks, "Day1 小摇 LB " + calcFmt(m.day1LB) + " mL，每瓶 ≤ " + calcFmt(calcNum(c.smallFlaskMax) || 30) + " mL"],
+      ["100 mL 锥形瓶（固定接菌管）", m.nSmall, "文档：每支接菌管分别放入 1 个 100 mL 锥形瓶"],
+      ["250 mL 锥形瓶（Day2 扩培）", m.f250, "每重复每 " + calcFmt(100) + " mL 用 1 个 250 mL 锥形瓶；总培养体积 " + calcFmt(m.totalVol) + " mL"]
+    ];
+    tubeRows.forEach(function (r) {
+      h += "<tr><td>" + esc(r[0]) + "</td><td><b>" + r[1] + "</b></td><td>" + esc(r[2]) + "</td></tr>";
+    });
+    h += "</tbody></table></div>";
+    h += '<div class="small muted" style="margin-top:8px">以上数量按“总重复数 ' + m.totalReps + '”计算；枪头盒、灭菌袋等按实际操作另备。</div>';
+    h += "</div>";
+
+    // 3. 其他溶液
+    h += '<div class="card"><h3 class="calc-h">3. 除 Cu / Mn 以外的培养基与溶液</h3>';
+    h += '<div class="md-table-wrap"><table class="md-table"><thead><tr><th>项目</th><th>Day 1 小摇</th><th>Day 2 扩培</th><th>合计 / 说明</th></tr></thead><tbody>';
+    h += "<tr><td>LB 培养基体积</td><td>" + calcFmt(m.day1LB) + " mL</td><td>" + calcFmt(m.day2LB) + " mL</td><td>" + calcFmt(m.day1LB + m.day2LB) + " mL（含 " + calcFmt(calcNum(c.margin)) + "% 余量）</td></tr>";
+    h += "<tr><td>NaCl（LB 用，1% w/v）</td><td>" + calcG(m.lb1.nacl) + "</td><td>" + calcG(m.lb2.nacl) + "</td><td>" + calcG(m.lb1.nacl + m.lb2.nacl) + "</td></tr>";
+    h += "<tr><td>蛋白胨（1% w/v）</td><td>" + calcG(m.lb1.peptone) + "</td><td>" + calcG(m.lb2.peptone) + "</td><td>" + calcG(m.lb1.peptone + m.lb2.peptone) + "</td></tr>";
+    h += "<tr><td>酵母提取物（0.5% w/v）</td><td>" + calcG(m.lb1.yeast) + "</td><td>" + calcG(m.lb2.yeast) + "</td><td>" + calcG(m.lb1.yeast + m.lb2.yeast) + "</td></tr>";
+    h += "<tr><td>ddH₂O（定容）</td><td>定容至 " + calcFmt(m.day1LB) + " mL</td><td>定容至 " + calcFmt(m.day2LB) + " mL</td><td>先溶解再定容；量筒/容量瓶</td></tr>";
+    h += "</tbody></table></div>";
+    h += '<div class="md-table-wrap"><table class="md-table"><thead><tr><th>溶液 / 试剂</th><th>本轮需要量</th><th>依据</th></tr></thead><tbody>';
+    h += "<tr><td>KA 抗生素储备液</td><td><b>" + calcFmt(m.kaTotal, 2) + " µL</b></td><td>0.1% v/v（1/1000）：小摇 " + calcFmt(m.kaSmall, 2) + " µL + 扩培 " + calcFmt(m.kaLarge, 2) + " µL；灭菌冷却后再加</td></tr>";
+    h += "<tr><td>IPTG 储备液</td><td><b>" + calcFmt(m.iptgTotal, 2) + " µL</b></td><td>" + esc(calcFmt(calcNum(c.iptgPer100))) + " µL / 100 mL 培养液 × " + m.totalReps + " 瓶（按原记录加入量；原记录 0.4 M 与加入体积不匹配，执行前核对）</td></tr>";
+    h += "<tr><td>0.9% NaCl 洗菌液</td><td><b>" + calcFmt(m.washVol, 2) + " mL</b>（NaCl " + calcG(m.washNacl) + "，ddH₂O 定容至 " + calcFmt(m.washVol, 2) + " mL）</td><td>" + m.totalReps + " 重复 × " + calcFmt(calcNum(c.washTubesPerSample)) + " 管/重复 × " + m.washCount + " 次 × " + calcFmt(calcNum(c.washVolPerTube)) + " mL/管（洗涤体积原文未写，可改）</td></tr>";
+    h += "<tr><td>Lysis buffer（裂解液）</td><td><b>" + calcFmt(m.lysisVol, 2) + " mL</b></td><td>" + calcFmt(calcNum(c.lysisPerSample)) + " mL/重复 × " + m.totalReps + " × (1 + 余量)；组成见下方配方表</td></tr>";
+    h += "<tr><td>溶菌酶（ly）储备液</td><td><b>" + calcUL(m.lysozyme) + "</b></td><td>裂解液的 " + calcFmt(calcNum(c.lysozymePct)) + "% v/v（原记录 200 µL / 20 mL）</td></tr>";
+    h += "<tr><td>PMSF 储备液</td><td><b>" + calcUL(m.pmsf) + "</b></td><td>裂解液的 " + calcFmt(calcNum(c.pmsfPct)) + "% v/v（原记录 200 µL / 20 mL）</td></tr>";
+    h += "</tbody></table></div>";
+    h += "</div>";
+
+    // 4. 裂解液配方
+    h += '<div class="card"><h3 class="calc-h">4. 裂解液配方组分</h3>';
+    h += '<div class="small muted">文档中 Lysis buffer 的配方未给出；下面按你在“裂解液配方”里填写的浓度，针对本轮裂解液总量 ' + calcFmt(m.lysisVol) + " mL 计算。留空的项会显示“待填写”。HEPES、NaCl 等的实际工作浓度请以你的配方为准。</div>";
+    h += '<div class="md-table-wrap"><table class="md-table"><thead><tr><th>组分</th><th>方式</th><th>工作浓度</th><th>本轮需要量</th></tr></thead><tbody>';
+    if (!m.recipe.length) h += '<tr><td colspan="4">还没有配方组分。</td></tr>';
+    m.recipe.forEach(function (r) {
+      var modeTxt = r.mode === "solid" ? "固体称量（MW " + calcFmt(calcNum(r.mw)) + "）" : (r.mode === "stock" ? "母液稀释（母液 " + calcFmt(calcNum(r.stock)) + " " + esc(r.stockUnit) + "）" : "百分比 % v/v");
+      var concTxt = String(r.conc == null ? "" : r.conc).trim() === "" ? "—" : (calcFmt(calcNum(r.conc)) + (r.mode === "percent" ? " % v/v" : " " + esc(r.unit)));
+      h += "<tr><td>" + esc(r.name) + "</td><td>" + esc(modeTxt) + "</td><td>" + concTxt + "</td><td><b>" + esc(r.amount) + "</b></td></tr>";
+    });
+    h += "</tbody></table></div>";
+    h += "</div>";
+
+    // 5. 灭菌时间安排
+    h += '<div class="card"><h3 class="calc-h">5. 什么时候灭菌 / 时间安排</h3><ol class="calc-steps">';
+    h += '<li><b>Day 1 小摇前（制备当天）</b>：高压灭菌小摇 LB <b>' + calcFmt(m.day1LB) + " mL</b>（100 mL 锥形瓶 " + m.day1Flasks + " 个，每瓶 ≤ " + calcFmt(calcNum(c.smallFlaskMax) || 30) + " mL）；同时把枪头盒、接菌管 " + m.starterTubes + " 支、50 mL 圆底管、50 mL 尖底管、10 mL 管、2 mL 管、15 mL 管按上方数量分装灭菌。121 ℃、103.4 kPa，约 1 h；压力归零且温度低于 90 ℃ 再开盖，冷却到不烫手后加入 KA 和菌液。KA、菌液、IPTG、Cu/Mn 母液不进灭菌锅。</li>";
+    h += '<li><b>Day 2 上午</b>：配制扩培 LB <b>' + calcFmt(m.day2LB) + " mL</b>，分装到 250 mL 锥形瓶 <b>" + m.f250 + " 个</b>（按每瓶 " + calcFmt(m.v) + " mL 培养体积）；121 ℃、103.4 kPa 灭菌约 1 h。冷却后每瓶加 KA 与菌液，37 ℃、150 rpm 培养 4 h；随后加入 IPTG 与 Cu/Mn 母液（用量见上表），改为 24 ℃、20 h（转速 150 rpm 待核实）。</li>";
+    h += '<li><b>Day 3 收菌前</b>：0.9% NaCl 洗菌液和裂解液提前准备好；若需无菌，建议提前一天配制并高压灭菌或用 0.22 µm 滤膜过滤。PMSF、溶菌酶、IPTG、抗生素、Cu/Mn 母液不要高压灭菌（现配或过滤除菌）。</li>';
+    h += '<li><b>通用</b>：液体容器不得密闭灭菌；灭菌程序结束、压力归零且温度低于 90 ℃再开盖；热培养基不得摇晃或急取。首次使用灭菌锅/离心机/超声仪前完成设备培训。</li>';
+    h += "</ol></div>";
+
+    // 6. 备注
+    h += '<div class="card"><h3 class="calc-h">6. 假设与待核实</h3><ul class="small calc-notes">';
+    h += "<li>原始记录中：每 100 mL 培养液加 Cu（0.25 M）100 µL、Mn（0.1 M）100 µL → 对应终浓度 Cu 0.25 mM、Mn 0.1 mM；请按你的实际母液和终浓度填写。IPTG 记为 0.4 M、47.62 µL，原记录已标出浓度与体积不匹配，本计算按原记录的加入体积（47.62 µL/100 mL）计算。</li>";
+    h += "<li>洗涤体积（默认 10 mL/管/次）、洗涤管数（3 管/重复）、10 mL 管数量（1 支/重复）、50 mL 尖底管数量（2 支/重复）、每支 2 mL 管分装量（2 mL）在手册中没有写明固定数值，按默认假设计算，可在“其他参数”里改。</li>";
+    h += "<li>“余量”只加到需要配制的培养基/洗菌液/裂解液总体积中，不改变每瓶加样量。</li>";
+    h += "<li>HEPES、NaCl 等裂解液组分在手册的 Lysis buffer 配方中标记为待核实；本计算器按你填写的配方计算，不会替你假设浓度。</li>";
+    h += "</ul></div>";
+
+    box.innerHTML = h;
+  }
+
   /* ---------- 数据管理视图 ---------- */
   function renderData() {
     var view = document.getElementById("view-data");
@@ -1115,6 +1510,7 @@
     renderRecords();
     renderAnomaly();
     renderParams();
+    renderCalc();
     renderEditDoc();
     renderData();
     switchTab(currentTab, false);
@@ -1256,6 +1652,45 @@
         return;
       }
 
+      /* ---------- 用量计算：增删条件 / 配方组分 ---------- */
+      var calcAddCond = t.closest("[data-calc-add-cond]");
+      if (calcAddCond) {
+        state.calc.conditions.push({ id: uid(), name: "条件" + (state.calc.conditions.length + 1), cu: "0", mn: "0", reps: "1" });
+        renderCalc();
+        scheduleSave();
+        return;
+      }
+      var calcAddBlank = t.closest("[data-calc-add-blank]");
+      if (calcAddBlank) {
+        state.calc.conditions.push({ id: uid(), name: "空白对照", cu: "0", mn: "0", reps: "1" });
+        renderCalc();
+        scheduleSave();
+        return;
+      }
+      var calcDelCond = t.closest("[data-calc-del-cond]");
+      if (calcDelCond) {
+        var delCondId = calcDelCond.dataset.calcDelCond;
+        state.calc.conditions = state.calc.conditions.filter(function (x) { return x.id !== delCondId; });
+        renderCalc();
+        scheduleSave();
+        return;
+      }
+      var calcAddRecipe = t.closest("[data-calc-add-recipe]");
+      if (calcAddRecipe) {
+        state.calc.lysisRecipe.push({ id: uid(), name: "新组分", mode: "solid", conc: "", unit: "mM", mw: "", stock: "", stockUnit: "mM" });
+        renderCalc();
+        scheduleSave();
+        return;
+      }
+      var calcDelRecipe = t.closest("[data-calc-del-recipe]");
+      if (calcDelRecipe) {
+        var delRecipeId = calcDelRecipe.dataset.calcDelRecipe;
+        state.calc.lysisRecipe = state.calc.lysisRecipe.filter(function (x) { return x.id !== delRecipeId; });
+        renderCalc();
+        scheduleSave();
+        return;
+      }
+
       /* ---------- 文档编辑：保存 / 下载 / 重置 ---------- */
       if (t.closest("[data-doc-save]")) {
         saveDocNow().then(function (ok) {
@@ -1294,6 +1729,32 @@
   function handleFieldInput(e) {
     var t = e.target;
     if (!t || !t.dataset) return;
+
+    // 用量计算：基本参数
+    if (t.dataset.calcField !== undefined) {
+      state.calc[t.dataset.calcField] = t.value;
+      scheduleSave();
+      renderCalcResults();
+      return;
+    }
+
+    // 用量计算：条件行
+    if (t.dataset.calcCond !== undefined && t.dataset.condField !== undefined) {
+      var condRow = (state.calc.conditions || []).find(function (x) { return x.id === t.dataset.calcCond; });
+      if (condRow) condRow[t.dataset.condField] = t.value;
+      scheduleSave();
+      renderCalcResults();
+      return;
+    }
+
+    // 用量计算：裂解液配方行
+    if (t.dataset.calcRecipe !== undefined && t.dataset.recipeField !== undefined) {
+      var recRow = (state.calc.lysisRecipe || []).find(function (x) { return x.id === t.dataset.calcRecipe; });
+      if (recRow) recRow[t.dataset.recipeField] = t.value;
+      scheduleSave();
+      renderCalcResults();
+      return;
+    }
 
     // 文档编辑器
     if (t.id === "docEditor") {
@@ -1340,7 +1801,7 @@
   /* ---------- 启动 ---------- */
   function init() {
     var h = location.hash.replace("#", "");
-    if (["next", "flow", "doc", "records", "params", "edit", "anomaly", "data"].indexOf(h) >= 0) currentTab = h;
+    if (["next", "flow", "doc", "records", "params", "calc", "edit", "anomaly", "data"].indexOf(h) >= 0) currentTab = h;
     bindEvents();
     detectBackend().then(function () {
       return loadInitial();

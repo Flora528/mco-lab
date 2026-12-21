@@ -1214,28 +1214,54 @@
     if (!state.calc) state.calc = defaultCalc();
     var c = state.calc;
     var view = document.getElementById("view-calc");
-    var h = '<div class="section-title"><h2>本轮用量计算</h2><span class="hint">输入条件与母液浓度，自动算出离心管、培养基、各种溶液和铜/锰母液用量</span></div>';
+    var h = '<div class="section-title"><h2>本轮用量计算</h2><span class="hint">只需填写本轮条件、重复组数和母液浓度；其余用量和时间安排自动按实验手册算好</span></div>';
 
-    // 母液与基本参数
-    h += '<div class="card"><div class="rec-head"><h3>母液与基本参数</h3></div><div class="param-grid">';
-    h += calcParam("Cu/Mn 终浓度单位", '<select class="inp" data-calc-field="finalUnit">' + ["M", "mM", "µM"].map(function (u) {
+    // 本轮条件
+    var multiCu = (c.cuStocks || []).length > 1;
+    var multiMn = (c.mnStocks || []).length > 1;
+    var colCount = 5 + (multiCu ? 1 : 0) + (multiMn ? 1 : 0);
+    var stockOptions = function (list, selectedId) {
+      return list.map(function (s) {
+        return '<option value="' + esc(s.id) + '"' + (s.id === selectedId ? " selected" : "") + ">" + esc(s.label || "母液") + "（" + esc(calcFmt(calcNum(s.conc), 4) + " " + s.unit) + "）</option>";
+      }).join("");
+    };
+    h += '<div class="card"><div class="rec-head"><h3>本轮条件</h3><span class="small muted">终浓度单位</span>';
+    h += '<select class="inp calc-unit-select" data-calc-field="finalUnit">' + ["M", "mM", "µM"].map(function (u) {
       return '<option value="' + u + '"' + (c.finalUnit === u ? " selected" : "") + ">" + u + "</option>";
-    }).join("") + "</select>");
-    h += calcParam("每瓶培养体积 (mL)", calcField("cultureVol"));
-    h += calcParam("小摇方案", '<select class="inp" data-calc-field="starterMode"><option value="shared"' + (c.starterMode === "shared" ? " selected" : "") + '>共用 1 支实验组小摇 + 1 支空白</option><option value="each"' + (c.starterMode === "each" ? " selected" : "") + '>每个条件各 1 支小摇 + 1 支空白</option></select>');
-    h += calcParam("培养基 / 溶液余量 (%)", calcField("margin"));
-    h += "</div>";
-    h += '<div class="small muted" style="margin-top:8px">Cu/Mn 母液浓度在下方“母液库”中填写，可添加多个不同浓度；示例默认值来自原记录（Cu 0.25 M、Mn 0.1 M，记录本身标注存疑，请按实际修改）。</div>';
+    }).join("") + "</select>";
+    h += '<span class="spacer"></span><button class="btn btn-soft btn-sm" data-calc-add-cond="1">＋ 添加条件组</button>';
+    h += '<button class="btn btn-ghost btn-sm" data-calc-add-blank="1">＋ 空白对照</button></div>';
+    h += '<div class="table-wrap"><table class="rec calc-table' + ((multiCu || multiMn) ? " with-stocks" : "") + '"><thead><tr><th>条件名称</th>';
+    if (multiCu) h += "<th>Cu 母液</th>";
+    h += "<th>Cu 终浓度</th>";
+    if (multiMn) h += "<th>Mn 母液</th>";
+    h += "<th>Mn 终浓度</th><th>重复数（瓶）</th><th></th></tr></thead><tbody>";
+    if (!c.conditions.length) {
+      h += '<tr><td colspan="' + colCount + '" class="empty-row">还没有条件，点击“添加条件组”开始</td></tr>';
+    }
+    c.conditions.forEach(function (cond) {
+      h += "<tr>";
+      h += '<td><input data-calc-cond="' + esc(cond.id) + '" data-cond-field="name" value="' + esc(cond.name) + '" placeholder="如 Cu0.25-Mn0.1"></td>';
+      if (multiCu) h += '<td><select data-calc-cond="' + esc(cond.id) + '" data-cond-field="cuStockId">' + stockOptions(c.cuStocks || [], cond.cuStockId) + "</select></td>";
+      h += '<td><input type="number" step="any" min="0" data-calc-cond="' + esc(cond.id) + '" data-cond-field="cu" value="' + esc(cond.cu) + '"></td>';
+      if (multiMn) h += '<td><select data-calc-cond="' + esc(cond.id) + '" data-cond-field="mnStockId">' + stockOptions(c.mnStocks || [], cond.mnStockId) + "</select></td>";
+      h += '<td><input type="number" step="any" min="0" data-calc-cond="' + esc(cond.id) + '" data-cond-field="mn" value="' + esc(cond.mn) + '"></td>';
+      h += '<td><input type="number" step="1" min="0" data-calc-cond="' + esc(cond.id) + '" data-cond-field="reps" value="' + esc(cond.reps) + '"></td>';
+      h += '<td class="del"><button data-calc-del-cond="' + esc(cond.id) + '" title="删除条件">✕</button></td>';
+      h += "</tr>";
+    });
+    h += "</tbody></table></div>";
+    h += '<div class="small muted" style="margin-top:8px">每个重复 = 1 瓶 ' + calcFmt(calcNum(c.cultureVol)) + " mL 培养液（默认 100 mL）。条件只需填一次，会自动记住；下一轮只改变化的数字即可。" + ((multiCu || multiMn) ? "存在多个浓度母液时，每行可分别选择母液。" : "") + "空白组填 Cu=0、Mn=0。</div>";
     h += "</div>";
 
     // 母液库
-    h += '<div class="card"><div class="rec-head"><h3>铜 / 锰母液库（可添加多个浓度的原液）</h3></div>';
+    h += '<div class="card"><div class="rec-head"><h3>Cu / Mn 母液浓度（可添加多个）</h3></div>';
     [["cu", "Cu 母液", c.cuStocks || []], ["mn", "Mn 母液", c.mnStocks || []]].forEach(function (g) {
       var kind = g[0], title = g[1], list = g[2];
-      h += '<div class="calc-stock-group"><div class="rec-head" style="margin-top:10px"><b>' + title + '</b><span class="small muted">可保留多个浓度，随后在每个条件里选择</span><span class="spacer"></span><button class="btn btn-soft btn-sm" data-calc-add-stock="' + kind + '">＋ 添加 ' + title + '</button></div>';
+      h += '<div class="calc-stock-group"><div class="rec-head" style="margin-top:10px"><b>' + title + '（你有的原液）</b><span class="spacer"></span><button class="btn btn-soft btn-sm" data-calc-add-stock="' + kind + '">＋ 添加 ' + title + '</button></div>';
       list.forEach(function (s) {
         h += '<div class="calc-stock-row">';
-        h += '<input class="inp" placeholder="名称（如 ' + title + ' 0.25M）" data-calc-stock="' + kind + '" data-stock-id="' + esc(s.id) + '" data-stock-field="label" value="' + esc(s.label) + '">';
+        h += '<input class="inp" placeholder="名称" data-calc-stock="' + kind + '" data-stock-id="' + esc(s.id) + '" data-stock-field="label" value="' + esc(s.label) + '">';
         h += '<input class="inp" type="number" step="any" min="0" placeholder="浓度" data-calc-stock="' + kind + '" data-stock-id="' + esc(s.id) + '" data-stock-field="conc" value="' + esc(s.conc) + '">';
         h += '<select class="inp" data-calc-stock="' + kind + '" data-stock-id="' + esc(s.id) + '" data-stock-field="unit">' + ["M", "mM", "µM"].map(function (u) { return '<option value="' + u + '"' + (s.unit === u ? " selected" : "") + ">" + u + "</option>"; }).join("") + "</select>";
         h += '<button class="btn btn-danger btn-sm" data-calc-del-stock="' + kind + ":" + esc(s.id) + '" title="删除此母液">✕</button>';
@@ -1243,39 +1269,14 @@
       });
       h += "</div>";
     });
-    h += '<div class="small muted" style="margin-top:8px">母液浓度按金属离子计（若你标注的是盐浓度，请换算后填写）。至少保留 1 个 Cu 母液和 1 个 Mn 母液。</div>';
+    h += '<div class="small muted" style="margin-top:8px">母液浓度按金属离子计（标注的是盐浓度请换算后填写），单位可选 M / mM / µM；这里的浓度填一次会自动记住。</div>';
     h += "</div>";
 
-    // 条件表
-    h += '<div class="card"><div class="rec-head"><h3>本轮条件（Cu / Mn 终浓度与重复数）</h3><span class="spacer"></span>';
-    h += '<button class="btn btn-soft btn-sm" data-calc-add-cond="1">＋ 添加条件</button>';
-    h += '<button class="btn btn-ghost btn-sm" data-calc-add-blank="1">＋ 空白对照</button></div>';
-    var stockOptions = function (list, selectedId) {
-      return list.map(function (s) {
-        return '<option value="' + esc(s.id) + '"' + (s.id === selectedId ? " selected" : "") + ">" + esc(s.label || "母液") + "（" + esc(calcFmt(calcNum(s.conc), 4) + " " + s.unit) + "）</option>";
-      }).join("");
-    };
-    h += '<div class="table-wrap"><table class="rec calc-table"><thead><tr><th>条件名称</th><th>Cu 母液（选浓度）</th><th>Cu 终浓度（' + esc(c.finalUnit) + "）</th><th>Mn 母液（选浓度）</th><th>Mn 终浓度（" + esc(c.finalUnit) + "）</th><th>重复数（瓶）</th><th></th></tr></thead><tbody>";
-    if (!c.conditions.length) {
-      h += '<tr><td colspan="7" class="empty-row">还没有条件，点击“添加条件”开始</td></tr>';
-    }
-    c.conditions.forEach(function (cond) {
-      h += "<tr>";
-      h += '<td><input data-calc-cond="' + esc(cond.id) + '" data-cond-field="name" value="' + esc(cond.name) + '" placeholder="如 Cu0.25-Mn0.1"></td>';
-      h += '<td><select data-calc-cond="' + esc(cond.id) + '" data-cond-field="cuStockId">' + stockOptions(c.cuStocks || [], cond.cuStockId) + "</select></td>";
-      h += '<td><input type="number" step="any" min="0" data-calc-cond="' + esc(cond.id) + '" data-cond-field="cu" value="' + esc(cond.cu) + '"></td>';
-      h += '<td><select data-calc-cond="' + esc(cond.id) + '" data-cond-field="mnStockId">' + stockOptions(c.mnStocks || [], cond.mnStockId) + "</select></td>";
-      h += '<td><input type="number" step="any" min="0" data-calc-cond="' + esc(cond.id) + '" data-cond-field="mn" value="' + esc(cond.mn) + '"></td>';
-      h += '<td><input type="number" step="1" min="0" data-calc-cond="' + esc(cond.id) + '" data-cond-field="reps" value="' + esc(cond.reps) + '"></td>';
-      h += '<td class="del"><button data-calc-del-cond="' + esc(cond.id) + '" title="删除条件">✕</button></td>';
-      h += "</tr>";
-    });
-    h += "</tbody></table></div>";
-    h += '<div class="small muted" style="margin-top:8px">每个重复 = 1 瓶 ' + calcFmt(calcNum(c.cultureVol)) + " mL 培养液；相同条件可用“重复数”表示，不同 Cu/Mn 浓度请分成多行。空白组填 Cu=0、Mn=0。不同条件可分别选择不同浓度的 Cu/Mn 母液。</div>";
-    h += "</div>";
-
-    // 其他参数
-    h += '<details class="card calc-details"><summary>其他参数（培养基分装、洗菌、裂解、分装、耗材折算）</summary><div class="param-grid" style="margin-top:12px">';
+    // 其他参数（折叠）
+    h += '<details class="card calc-details"><summary>高级设置（已按实验手册设好，一般不用改）</summary><div class="param-grid" style="margin-top:12px">';
+    h += calcParam("每瓶培养体积 (mL)", calcField("cultureVol"));
+    h += calcParam("小摇方案", '<select class="inp" data-calc-field="starterMode"><option value="shared"' + (c.starterMode === "shared" ? " selected" : "") + '>共用 1 支实验组小摇 + 1 支空白</option><option value="each"' + (c.starterMode === "each" ? " selected" : "") + '>每个条件各 1 支小摇 + 1 支空白</option></select>');
+    h += calcParam("培养基 / 溶液余量 (%)", calcField("margin"));
     h += calcParam("每管小摇 LB (mL)", calcField("smallVolume"));
     h += calcParam("Day1 小摇 LB 最少配制量 (mL)", calcField("smallLbMin"));
     h += calcParam("Day1 每瓶最多装 LB (mL)", calcField("smallFlaskMax"));
@@ -1296,8 +1297,8 @@
     h += '<div class="small muted" style="margin-top:10px">文档给出了 50 mL 圆底管（每 100 mL 分 3 管）、15 mL 过滤管、2 mL 分装管的用途；洗涤体积、10 mL 管数量、50 mL 尖底管数量、每支 2 mL 管装液量文档未写死，这里给了可改的默认值，请按你的实际操作调整。</div>';
     h += "</details>";
 
-    // 裂解液配方
-    h += '<details class="card calc-details"><summary>裂解液配方（文档未给出，按实际配方填写后自动计算 HEPES、NaCl 等）</summary>';
+    // 裂解液配方（折叠）
+    h += '<details class="card calc-details"><summary>裂解液配方（文档未给出；填一次会记住，用于计算 HEPES、NaCl 等）</summary>';
     h += '<div class="rec-head" style="margin-top:12px"><span class="hint">方式：固体称量 = 工作浓度 + 分子量；母液稀释 = 工作浓度 + 母液浓度；百分比 = 工作浓度按 % v/v。留空则不计算。</span><span class="spacer"></span><button class="btn btn-soft btn-sm" data-calc-add-recipe="1">＋ 添加组分</button></div>';
     (c.lysisRecipe || []).forEach(function (r) {
       var units = function (sel) {

@@ -364,7 +364,9 @@ table.rec td.del button:hover { color: var(--danger); background: var(--danger-s
 .calc-inline { display: flex; gap: 6px; align-items: center; }
 .calc-inline .inp { flex: 1 1 auto; width: auto; min-width: 0; }
 .calc-inline select.inp { flex: 0 0 88px; width: 88px; }
-.calc-table { min-width: 900px; }
+.calc-table { min-width: 560px; }
+.calc-table.with-stocks { min-width: 900px; }
+.calc-unit-select { width: 86px !important; flex: none; padding: 4px 8px !important; }
 .calc-stock-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
 .calc-stock-row .inp { width: auto; flex: 1 1 150px; min-width: 0; }
 .calc-stock-row .inp[data-stock-field="label"] { flex: 2 1 200px; }

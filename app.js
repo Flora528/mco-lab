@@ -161,17 +161,14 @@
 
   /* ---------- 用量计算：默认参数与数据规整 ---------- */
   function defaultCalc() {
-    var cuId = uid(), mnId = uid(), condId = uid(), ivId = uid();
+    var cuId = uid(), mnId = uid(), ivId = uid();
     return {
-      conditions: [{ id: condId, name: "条件1（示例，请改）", cu: "0.25", reps: "1", cuStockId: cuId }],
-      inductionMn: "0.1",
-      inductionMnStockId: mnId,
+      standard: { cu: "0.25", mn: "0.1", reps: "1", cuStockId: cuId, mnStockId: mnId },
       cuStocks: [{ id: cuId, label: "Cu 母液1", conc: "0.25", unit: "M" }],
       mnStocks: [{ id: mnId, label: "Mn 母液1", conc: "0.1", unit: "M" }],
       finalUnit: "mM",
       volumeMode: "final",
       cultureVol: "100",
-      starterMode: "shared",
       smallVolume: "5",
       smallLbMin: "30",
       smallFlaskMax: "30",
@@ -192,7 +189,7 @@
       inVitro: {
         volumeUl: "1000",
         unit: "mM",
-        conditions: [{ id: ivId, name: "体外 Mn 组1（示例）", mn: "0.1", reps: "1", mnStockId: mnId }]
+        conditions: [{ id: ivId, name: "体外组1（示例，请改）", cu: "0.25", mn: "0.1", reps: "1", cuStockId: cuId, mnStockId: mnId }]
       },
       lysisRecipe: [
         { id: uid(), name: "HEPES", mode: "solid", conc: "", unit: "mM", mw: "238.3", stock: "", stockUnit: "mM" },
@@ -220,7 +217,7 @@
     var c = defaultCalc();
     if (!raw || typeof raw !== "object") return c;
     Object.keys(c).forEach(function (k) {
-      if (k === "conditions" || k === "lysisRecipe" || k === "cuStocks" || k === "mnStocks" || k === "inVitro") return;
+      if (k === "standard" || k === "lysisRecipe" || k === "cuStocks" || k === "mnStocks" || k === "inVitro") return;
       if (raw[k] !== undefined && raw[k] !== null && typeof raw[k] !== "object") c[k] = String(raw[k]);
     });
 
@@ -238,79 +235,78 @@
     c.cuStocks = cuStocks;
     c.mnStocks = mnStocks;
 
-    var oldConds = Array.isArray(raw.conditions) ? raw.conditions : null;
-    if (oldConds) {
-      // 诱导表达阶段只保留 Cu 梯度条件；Mn 在诱导阶段为固定值（raw.inductionMn）。
-      c.conditions = oldConds.map(function (x) {
-        var cuId = x && x.cuStockId;
-        if (!cuStocks.some(function (s) { return s.id === cuId; })) cuId = cuStocks[0].id;
-        return {
-          id: (x && x.id) || uid(),
-          name: x && x.name != null ? String(x.name) : "",
-          cu: x && x.cu != null ? String(x.cu) : "",
-          reps: x && x.reps != null ? String(x.reps) : "1",
-          cuStockId: cuId
-        };
-      });
-      if (raw.inductionMn !== undefined && raw.inductionMn !== null && String(raw.inductionMn).trim() !== "") {
-        c.inductionMn = String(raw.inductionMn);
-      } else {
-        var fm = null;
-        oldConds.forEach(function (x) {
-          if (!fm && x && x.mn !== undefined && x.mn !== null && String(x.mn).trim() !== "") fm = x;
-        });
-        if (fm) c.inductionMn = String(fm.mn);
-      }
-      var ims = raw.inductionMnStockId;
-      if (!mnStocks.some(function (s) { return s.id === ims; })) {
-        var lms = null;
-        oldConds.forEach(function (x) {
-          if (!lms && x && mnStocks.some(function (s) { return s.id === x.mnStockId; })) lms = x;
-        });
-        ims = lms ? lms.mnStockId : mnStocks[0].id;
-      }
-      c.inductionMnStockId = ims;
-    } else if (raw.inductionMn !== undefined && raw.inductionMn !== null) {
-      c.inductionMn = String(raw.inductionMn);
-    }
-    if (raw.inductionMnStockId && mnStocks.some(function (s) { return s.id === raw.inductionMnStockId; })) {
-      c.inductionMnStockId = raw.inductionMnStockId;
-    }
+    var oldConds = Array.isArray(raw.conditions) ? raw.conditions : [];
 
-    // 体外实验阶段：Mn 浓度梯度，反应体系默认 1 mL = 1000 µL
-    var ivRaw = raw.inVitro;
-    if (ivRaw && typeof ivRaw === "object") {
+    // 诱导表达阶段：只有一个标准条件（Cu/Mn 都固定，不再设梯度）
+    var stdRaw = (raw.standard && typeof raw.standard === "object") ? raw.standard : {};
+    var firstOldCu = null, firstOldMn = null, oldRepsSum = 0;
+    oldConds.forEach(function (x) {
+      if (!firstOldCu && x && x.cu !== undefined && x.cu !== null && String(x.cu).trim() !== "") firstOldCu = x;
+      if (!firstOldMn && x && x.mn !== undefined && x.mn !== null && String(x.mn).trim() !== "") firstOldMn = x;
+      oldRepsSum += Math.max(0, Math.floor(parseFloat(x && x.reps) || 0));
+    });
+    var stdReps;
+    if (stdRaw.reps !== undefined && stdRaw.reps !== null) stdReps = String(stdRaw.reps);
+    else if (oldConds.length) stdReps = String(oldRepsSum > 0 ? oldRepsSum : 1);
+    else stdReps = "1";
+    var stdCuVal = (stdRaw.cu !== undefined && stdRaw.cu !== null) ? String(stdRaw.cu) : (firstOldCu ? String(firstOldCu.cu) : "0.25");
+    var stdMnVal;
+    if (stdRaw.mn !== undefined && stdRaw.mn !== null) stdMnVal = String(stdRaw.mn);
+    else if (raw.inductionMn !== undefined && raw.inductionMn !== null && String(raw.inductionMn).trim() !== "") stdMnVal = String(raw.inductionMn);
+    else stdMnVal = firstOldMn ? String(firstOldMn.mn) : "0.1";
+    var stdCuStock = stdRaw.cuStockId;
+    if (!cuStocks.some(function (s) { return s.id === stdCuStock; })) {
+      stdCuStock = (firstOldCu && cuStocks.some(function (s) { return s.id === firstOldCu.cuStockId; })) ? firstOldCu.cuStockId : cuStocks[0].id;
+    }
+    var stdMnStock = stdRaw.mnStockId;
+    if (!mnStocks.some(function (s) { return s.id === stdMnStock; })) {
+      if (raw.inductionMnStockId && mnStocks.some(function (s) { return s.id === raw.inductionMnStockId; })) stdMnStock = raw.inductionMnStockId;
+      else if (firstOldMn && mnStocks.some(function (s) { return s.id === firstOldMn.mnStockId; })) stdMnStock = firstOldMn.mnStockId;
+      else stdMnStock = mnStocks[0].id;
+    }
+    c.standard = { cu: stdCuVal, mn: stdMnVal, reps: stdReps, cuStockId: stdCuStock, mnStockId: stdMnStock };
+
+    // 体外实验阶段：Cu/Mn 浓度梯度，反应体系默认 1 mL = 1000 µL
+    var ivRaw = (raw.inVitro && typeof raw.inVitro === "object") ? raw.inVitro : null;
+    function mapIv(x, i) {
+      var cuId = x && x.cuStockId;
+      if (!cuStocks.some(function (s) { return s.id === cuId; })) {
+        cuId = (oldConds[i] && cuStocks.some(function (s) { return s.id === oldConds[i].cuStockId; })) ? oldConds[i].cuStockId : c.standard.cuStockId;
+      }
+      var mnId = x && x.mnStockId;
+      if (!mnStocks.some(function (s) { return s.id === mnId; })) {
+        mnId = (oldConds[i] && mnStocks.some(function (s) { return s.id === oldConds[i].mnStockId; })) ? oldConds[i].mnStockId : c.standard.mnStockId;
+      }
+      var cuVal;
+      if (x && x.cu !== undefined && x.cu !== null) cuVal = String(x.cu);
+      else if (oldConds[i] && oldConds[i].cu !== undefined && oldConds[i].cu !== null) cuVal = String(oldConds[i].cu);
+      else cuVal = c.standard.cu;
+      var mnVal;
+      if (x && x.mn !== undefined && x.mn !== null) mnVal = String(x.mn);
+      else if (oldConds[i] && oldConds[i].mn !== undefined && oldConds[i].mn !== null) mnVal = String(oldConds[i].mn);
+      else mnVal = c.standard.mn;
+      var repsVal;
+      if (x && x.reps !== undefined && x.reps !== null) repsVal = String(x.reps);
+      else if (oldConds[i] && oldConds[i].reps !== undefined && oldConds[i].reps !== null) repsVal = String(oldConds[i].reps);
+      else repsVal = "1";
+      var nameVal;
+      if (x && x.name !== undefined && x.name !== null) nameVal = String(x.name);
+      else if (oldConds[i] && oldConds[i].name !== undefined && oldConds[i].name !== null) nameVal = String(oldConds[i].name);
+      else nameVal = "";
+      return { id: (x && x.id) || uid(), name: nameVal, cu: cuVal, mn: mnVal, reps: repsVal, cuStockId: cuId, mnStockId: mnId };
+    }
+    if (ivRaw) {
+      var ivCondsRaw = Array.isArray(ivRaw.conditions) ? ivRaw.conditions : [];
       c.inVitro = {
-        volumeUl: ivRaw.volumeUl !== undefined && ivRaw.volumeUl !== null && String(ivRaw.volumeUl).trim() !== "" ? String(ivRaw.volumeUl) : "1000",
+        volumeUl: (ivRaw.volumeUl !== undefined && ivRaw.volumeUl !== null && String(ivRaw.volumeUl).trim() !== "") ? String(ivRaw.volumeUl) : "1000",
         unit: (ivRaw.unit === "M" || ivRaw.unit === "mM" || ivRaw.unit === "µM") ? ivRaw.unit : "mM",
-        conditions: Array.isArray(ivRaw.conditions) ? ivRaw.conditions.map(function (x) {
-          var mnId = x && x.mnStockId;
-          if (!mnStocks.some(function (s) { return s.id === mnId; })) mnId = mnStocks[0].id;
-          return {
-            id: (x && x.id) || uid(),
-            name: x && x.name != null ? String(x.name) : "",
-            mn: x && x.mn != null ? String(x.mn) : "",
-            reps: x && x.reps != null ? String(x.reps) : "1",
-            mnStockId: mnId
-          };
-        }) : []
+        conditions: ivCondsRaw.map(mapIv)
       };
-    } else if (oldConds) {
-      // 旧版把 Mn 浓度梯度放在诱导条件里：迁移到体外实验阶段，体积基准改为 1 mL（1000 µL）
+    } else if (oldConds.length) {
       c.inVitro = {
         volumeUl: "1000",
         unit: (raw.finalUnit === "M" || raw.finalUnit === "mM" || raw.finalUnit === "µM") ? String(raw.finalUnit) : "mM",
-        conditions: oldConds.map(function (x) {
-          var mnId = x && x.mnStockId;
-          if (!mnStocks.some(function (s) { return s.id === mnId; })) mnId = mnStocks[0].id;
-          return {
-            id: uid(),
-            name: x && x.name != null ? String(x.name) : "",
-            mn: x && x.mn != null ? String(x.mn) : "",
-            reps: x && x.reps != null ? String(x.reps) : "1",
-            mnStockId: mnId
-          };
-        })
+        conditions: oldConds.map(mapIv)
       };
     }
 
@@ -1199,52 +1195,46 @@
     var iptgMl = iptgPerFlask / 1000;
     var volumeMode = c.volumeMode === "initial" ? "initial" : "final";
 
-    // 诱导表达阶段：Mn 为所有条件相同的固定值（原记录默认 0.1 mM）
-    var mnF = calcNum(c.inductionMn);
-    var mnS = stockOf(mnStocks, c.inductionMnStockId);
-    var mnStockM = mnS ? calcToM(calcNum(mnS.conc), mnS.unit) : 0;
-    var mnM = calcToM(mnF, c.finalUnit);
-    var rMn = mnF > 0 ? (mnStockM > 0 ? mnM / mnStockM : NaN) : 0;
-    var mnStockTxt = mnS ? (calcFmt(calcNum(mnS.conc), 4) + " " + mnS.unit) : "";
-
-    var rows = (c.conditions || []).map(function (cond) {
-      var reps = Math.max(0, Math.floor(calcNum(cond.reps)));
-      var cuF = calcNum(cond.cu);
-      var cuS = stockOf(cuStocks, cond.cuStockId);
-      var cuStockM = cuS ? calcToM(calcNum(cuS.conc), cuS.unit) : 0;
-      var cuM = calcToM(cuF, c.finalUnit);
-      // r = 终浓度 / 母液浓度（无量纲），母液体积 = r × 最终体积
-      var rCu = cuF > 0 ? (cuStockM > 0 ? cuM / cuStockM : NaN) : 0;
-      var cuPer = NaN, mnPer = NaN, vf = NaN;
-      if (isFinite(rCu) && isFinite(rMn)) {
-        if (volumeMode === "final") {
-          // V终 = (V0 + V_IPTG) / (1 − r_Cu − r_Mn固定)
-          var denom = 1 - rCu - rMn;
-          if (denom > 0) {
-            vf = (v + iptgMl) / denom;
-            cuPer = rCu * vf * 1000;
-            mnPer = rMn * vf * 1000;
-          }
-        } else {
-          // 按加样前初始体积计（与原始记录一致）
-          cuPer = rCu * v * 1000;
-          mnPer = rMn * v * 1000;
-          vf = v + iptgMl + (cuPer + mnPer) / 1000;
+    // 诱导表达阶段：只有一个标准条件（Cu/Mn 均固定）
+    var std = (c.standard && typeof c.standard === "object") ? c.standard : { cu: "0.25", mn: "0.1", reps: "1" };
+    var stdReps = Math.max(0, Math.floor(calcNum(std.reps)));
+    var stdCuF = calcNum(std.cu), stdMnF = calcNum(std.mn);
+    var stdCuS = stockOf(cuStocks, std.cuStockId);
+    var stdMnS = stockOf(mnStocks, std.mnStockId);
+    var stdCuStockM = stdCuS ? calcToM(calcNum(stdCuS.conc), stdCuS.unit) : 0;
+    var stdMnStockM = stdMnS ? calcToM(calcNum(stdMnS.conc), stdMnS.unit) : 0;
+    var stdCuM = calcToM(stdCuF, c.finalUnit), stdMnM = calcToM(stdMnF, c.finalUnit);
+    var rCu = stdCuF > 0 ? (stdCuStockM > 0 ? stdCuM / stdCuStockM : NaN) : 0;
+    var rMn = stdMnF > 0 ? (stdMnStockM > 0 ? stdMnM / stdMnStockM : NaN) : 0;
+    var cuPer = NaN, mnPer = NaN, vf = NaN;
+    if (isFinite(rCu) && isFinite(rMn)) {
+      if (volumeMode === "final") {
+        // V终 = (V0 + V_IPTG) / (1 − r_Cu − r_Mn)
+        var denom = 1 - rCu - rMn;
+        if (denom > 0) {
+          vf = (v + iptgMl) / denom;
+          cuPer = rCu * vf * 1000;
+          mnPer = rMn * vf * 1000;
         }
+      } else {
+        // 按加样前初始体积计（与原始记录一致）
+        cuPer = rCu * v * 1000;
+        mnPer = rMn * v * 1000;
+        vf = v + iptgMl + (cuPer + mnPer) / 1000;
       }
-      return {
-        name: cond.name || "（未命名）", cu: cuF, mn: mnF, reps: reps,
-        cuPer: cuPer, mnPer: mnPer, vf: vf,
-        cuTotal: cuPer * reps, mnTotal: mnPer * reps,
-        cuStockLabel: cuS ? (cuS.label || "Cu 母液") : "", cuStockTxt: cuS ? (calcFmt(calcNum(cuS.conc), 4) + " " + cuS.unit) : "",
-        mnStockTxt: mnStockTxt
-      };
-    });
-    var totalReps = 0;
-    rows.forEach(function (r) { totalReps += r.reps; });
+    }
+    var stdRow = {
+      name: "标准诱导条件", cu: stdCuF, mn: stdMnF, reps: stdReps,
+      cuPer: cuPer, mnPer: mnPer, vf: vf,
+      cuTotal: cuPer * stdReps, mnTotal: mnPer * stdReps,
+      cuStockTxt: stdCuS ? (calcFmt(calcNum(stdCuS.conc), 4) + " " + stdCuS.unit) : "",
+      mnStockTxt: stdMnS ? (calcFmt(calcNum(stdMnS.conc), 4) + " " + stdMnS.unit) : ""
+    };
+    var rows = [stdRow];
+    var totalReps = stdReps;
     var totalVol = totalReps * v;
-    var condCount = (c.conditions || []).length;
-    var nSmall = c.starterMode === "each" ? condCount + 1 : 2;
+    var condCount = 1;
+    var nSmall = 2; // 1 支实验组小摇 + 1 支空白；诱导只有一个标准条件
     var smallVol = calcNum(c.smallVolume);
     var margin = calcNum(c.margin) / 100;
     var day1LB = Math.max(calcNum(c.smallLbMin), smallVol * nSmall) * (1 + margin);
@@ -1272,36 +1262,48 @@
       };
     });
 
-    // 体外实验阶段：Mn 浓度梯度，反应体系总体积默认 1000 µL（1 mL）
+    // 体外实验阶段：Cu/Mn 双浓度梯度，反应体系总体积默认 1000 µL（1 mL）
     var iv = c.inVitro || { volumeUl: "1000", unit: "mM", conditions: [] };
     var ivVol = calcNum(iv.volumeUl);
     var ivUnit = (iv.unit === "M" || iv.unit === "mM" || iv.unit === "µM") ? iv.unit : "mM";
     var ivRows = (iv.conditions || []).map(function (cond) {
       var reps = Math.max(0, Math.floor(calcNum(cond.reps)));
-      var f = calcNum(cond.mn);
-      var s = stockOf(mnStocks, cond.mnStockId);
-      var stockM = s ? calcToM(calcNum(s.conc), s.unit) : 0;
-      var finalM = calcToM(f, ivUnit);
-      var per = NaN;
-      if (f <= 0) per = 0;
-      else if (stockM > 0) per = finalM / stockM * ivVol; // µL / 反应
+      var cuF = calcNum(cond.cu), mnF = calcNum(cond.mn);
+      var cuS = stockOf(cuStocks, cond.cuStockId);
+      var mnS = stockOf(mnStocks, cond.mnStockId);
+      var cuStockM = cuS ? calcToM(calcNum(cuS.conc), cuS.unit) : 0;
+      var mnStockM = mnS ? calcToM(calcNum(mnS.conc), mnS.unit) : 0;
+      var cuM = calcToM(cuF, ivUnit), mnM = calcToM(mnF, ivUnit);
+      // 反应体系总体积固定为 ivVol：母液体积 = 终浓度 ÷ 母液浓度 × 反应体系总体积
+      var cuPer = NaN, mnPer = NaN;
+      var rCu2 = cuF > 0 ? (cuStockM > 0 ? cuM / cuStockM : NaN) : 0;
+      var rMn2 = mnF > 0 ? (mnStockM > 0 ? mnM / mnStockM : NaN) : 0;
+      if (isFinite(rCu2) && isFinite(rMn2)) {
+        cuPer = rCu2 * ivVol;
+        mnPer = rMn2 * ivVol;
+      }
       return {
-        name: cond.name || "（未命名）", mn: f, reps: reps,
-        mnPer: per, mnTotal: per * reps,
-        mnStockTxt: s ? (calcFmt(calcNum(s.conc), 4) + " " + s.unit) : ""
+        name: cond.name || "（未命名）", cu: cuF, mn: mnF, reps: reps,
+        cuPer: cuPer, mnPer: mnPer, cuTotal: cuPer * reps, mnTotal: mnPer * reps,
+        cuStockTxt: cuS ? (calcFmt(calcNum(cuS.conc), 4) + " " + cuS.unit) : "",
+        mnStockTxt: mnS ? (calcFmt(calcNum(mnS.conc), 4) + " " + mnS.unit) : "",
+        over: (isFinite(cuPer) && isFinite(mnPer) && (cuPer + mnPer) > ivVol + 1e-6)
       };
     });
-    var ivTotalReactions = 0, ivMnTotal = 0;
+    var ivTotalReactions = 0, ivCuTotal = 0, ivMnTotal = 0, ivOver = false;
     ivRows.forEach(function (r) {
       ivTotalReactions += r.reps;
+      if (isFinite(r.cuTotal)) ivCuTotal += r.cuTotal;
       if (isFinite(r.mnTotal)) ivMnTotal += r.mnTotal;
+      if (r.over) ivOver = true;
     });
 
     return {
       c: c, v: v, rows: rows, totalReps: totalReps, totalVol: totalVol, condCount: condCount,
       iptgPerFlask: iptgPerFlask, volumeMode: volumeMode,
-      inductionMn: mnF, inductionMnStockTxt: mnStockTxt,
-      starterNeed: totalVol * 0.001, starterAvail: smallVol * (c.starterMode === "each" ? condCount : 1),
+      standardCuStockTxt: stdCuS ? (calcFmt(calcNum(stdCuS.conc), 4) + " " + stdCuS.unit) : "",
+      standardMnStockTxt: stdMnS ? (calcFmt(calcNum(stdMnS.conc), 4) + " " + stdMnS.unit) : "",
+      starterNeed: totalVol * 0.001, starterAvail: smallVol,
       nSmall: nSmall, smallVol: smallVol, day1LB: day1LB, day2LB: day2LB,
       day1Flasks: day1Flasks, f250: f250,
       lb1: { nacl: day1LB / 100, peptone: day1LB / 100, yeast: day1LB / 200 },
@@ -1319,8 +1321,8 @@
       flask100: day1Flasks + nSmall,
       starterTubes: nSmall,
       ivRows: ivRows, ivVol: ivVol, ivUnit: ivUnit,
-      ivTotalReactions: ivTotalReactions, ivMnTotal: ivMnTotal,
-      ivTotalVolUl: ivTotalReactions * ivVol
+      ivTotalReactions: ivTotalReactions, ivCuTotal: ivCuTotal, ivMnTotal: ivMnTotal,
+      ivTotalVolUl: ivTotalReactions * ivVol, ivOver: ivOver
     };
   }
 
@@ -1339,10 +1341,12 @@
   function renderCalc() {
     if (!state.calc) state.calc = defaultCalc();
     var c = state.calc;
+    if (!c.standard || typeof c.standard !== "object") c.standard = { cu: "0.25", mn: "0.1", reps: "1" };
     if (!c.inVitro || typeof c.inVitro !== "object") c.inVitro = { volumeUl: "1000", unit: "mM", conditions: [] };
     if (!Array.isArray(c.inVitro.conditions)) c.inVitro.conditions = [];
+    var std = c.standard;
     var view = document.getElementById("view-calc");
-    var h = '<div class="section-title"><h2>本轮用量计算</h2><span class="hint">填写诱导表达条件、体外 Mn 梯度条件与母液浓度；其余用量自动计算</span></div>';
+    var h = '<div class="section-title"><h2>本轮用量计算</h2><span class="hint">诱导表达固定为一个标准条件；所有 Cu/Mn 浓度梯度都在体外实验阶段按每反应 1 mL（1000 µL）计算</span></div>';
 
     var multiCu = (c.cuStocks || []).length > 1;
     var multiMn = (c.mnStocks || []).length > 1;
@@ -1356,41 +1360,22 @@
         return '<option value="' + u + '"' + (selected === u ? " selected" : "") + ">" + u + "</option>";
       }).join("");
     };
+    var stockText = function (list) {
+      var s = (list || [])[0];
+      return s ? ((s.label || "母液") + "（" + calcFmt(calcNum(s.conc), 4) + " " + s.unit + "）") : "未设置";
+    };
 
-    // 诱导表达阶段（前期培养 100 mL/瓶）
-    var indCols = 4 + (multiCu ? 1 : 0);
-    h += '<div class="card"><div class="rec-head"><h3>诱导表达阶段 · 前期培养条件（100 mL/瓶）</h3><span class="small muted">终浓度单位</span>';
-    h += '<select class="inp calc-unit-select" data-calc-field="finalUnit">' + unitOptions(c.finalUnit) + "</select>";
-    h += '<span class="spacer"></span><button class="btn btn-soft btn-sm" data-calc-add-cond="1">＋ 添加条件组</button>';
-    h += '<button class="btn btn-ghost btn-sm" data-calc-add-blank="1">＋ 空白对照</button></div>';
-    h += '<div class="table-wrap"><table class="rec calc-table' + (multiCu ? " with-stocks" : "") + '"><thead><tr><th>条件名称</th>';
-    if (multiCu) h += "<th>Cu 母液</th>";
-    h += "<th>Cu 终浓度</th><th>重复数（瓶）</th><th></th></tr></thead><tbody>";
-    if (!(c.conditions || []).length) {
-      h += '<tr><td colspan="' + indCols + '" class="empty-row">还没有诱导条件，点击“添加条件组”开始</td></tr>';
-    }
-    (c.conditions || []).forEach(function (cond) {
-      h += "<tr>";
-      h += '<td><input data-calc-cond="' + esc(cond.id) + '" data-cond-field="name" value="' + esc(cond.name) + '" placeholder="如 Cu0.1"></td>';
-      if (multiCu) h += '<td><select data-calc-cond="' + esc(cond.id) + '" data-cond-field="cuStockId">' + stockOptions(c.cuStocks || [], cond.cuStockId) + "</select></td>";
-      h += '<td><input type="number" step="any" min="0" data-calc-cond="' + esc(cond.id) + '" data-cond-field="cu" value="' + esc(cond.cu) + '"></td>';
-      h += '<td><input type="number" step="1" min="0" data-calc-cond="' + esc(cond.id) + '" data-cond-field="reps" value="' + esc(cond.reps) + '"></td>';
-      h += '<td class="del"><button data-calc-del-cond="' + esc(cond.id) + '" title="删除条件">✕</button></td>';
-      h += "</tr>";
-    });
-    h += "</tbody></table></div>";
-    h += '<div class="calc-fixed-mn"><span class="small muted">诱导 Mn 终浓度（所有诱导条件相同）</span>';
-    h += '<input class="inp calc-mini" type="number" step="any" min="0" data-calc-field="inductionMn" value="' + esc(c.inductionMn) + '">';
-    h += '<span class="small muted">' + esc(c.finalUnit) + "</span>";
-    h += '<span class="small muted">Mn 母液</span>';
-    if (multiMn) {
-      h += '<select class="inp calc-mini" data-calc-field="inductionMnStockId">' + stockOptions(c.mnStocks || [], c.inductionMnStockId) + "</select>";
-    } else {
-      var ms0 = (c.mnStocks || [])[0];
-      h += '<span class="small muted">' + esc(ms0 ? ((ms0.label || "Mn 母液") + "（" + calcFmt(calcNum(ms0.conc), 4) + " " + ms0.unit + "）") : "未设置") + "</span>";
-    }
+    // 诱导表达阶段：只有一个标准条件
+    h += '<div class="card"><div class="rec-head"><h3>诱导表达阶段 · 标准条件（唯一，不设浓度梯度）</h3><span class="small muted">前期培养每瓶 100 mL · 终浓度单位</span>';
+    h += '<select class="inp calc-unit-select" data-calc-field="finalUnit">' + unitOptions(c.finalUnit) + "</select></div>";
+    h += '<div class="param-grid">';
+    h += calcParam("Cu 终浓度（标准诱导）", '<div class="calc-inline"><input class="inp" type="number" step="any" min="0" data-calc-std="cu" value="' + esc(std.cu) + '"><span class="small muted">' + esc(c.finalUnit) + "</span></div>");
+    h += calcParam("Cu 母液（标准诱导）", multiCu ? '<select class="inp" data-calc-std="cuStockId">' + stockOptions(c.cuStocks || [], std.cuStockId) + "</select>" : '<span class="small muted">' + esc(stockText(c.cuStocks)) + "</span>");
+    h += calcParam("Mn 终浓度（标准诱导）", '<div class="calc-inline"><input class="inp" type="number" step="any" min="0" data-calc-std="mn" value="' + esc(std.mn) + '"><span class="small muted">' + esc(c.finalUnit) + "</span></div>");
+    h += calcParam("Mn 母液（标准诱导）", multiMn ? '<select class="inp" data-calc-std="mnStockId">' + stockOptions(c.mnStocks || [], std.mnStockId) + "</select>" : '<span class="small muted">' + esc(stockText(c.mnStocks)) + "</span>");
+    h += calcParam("标准条件重复数（瓶）", '<input class="inp" type="number" step="1" min="0" data-calc-std="reps" value="' + esc(std.reps) + '">');
     h += "</div>";
-    h += '<div class="small muted" style="margin-top:8px">每个重复 = 1 瓶 ' + calcFmt(calcNum(c.cultureVol)) + " mL 培养液（前期培养仍为 100 mL/瓶）。诱导阶段的 Mn 是固定值，Cu 可按条件设梯度；不同 Mn 浓度梯度请在下方“体外实验阶段”填写。条件填一次会自动记住。</div>";
+    h += '<div class="small muted" style="margin-top:8px">诱导表达只有一个标准条件（所有培养瓶相同），不再按条件设 Cu/Mn 梯度。不同 Cu/Mn 浓度梯度全部在下方“体外实验阶段”按每反应 1 mL（1000 µL）填写。前期培养仍为每瓶 100 mL。</div>';
     h += "</div>";
 
     // 母液库
@@ -1408,41 +1393,44 @@
       });
       h += "</div>";
     });
-    h += '<div class="small muted" style="margin-top:8px">母液浓度按金属离子计（标注的是盐浓度请换算后填写），单位可选 M / mM / µM。Mn 母液同时用于“诱导阶段固定 Mn”和“体外 Mn 梯度”。</div>';
+    h += '<div class="small muted" style="margin-top:8px">母液浓度按金属离子计（标注的是盐浓度请换算后填写），单位可选 M / mM / µM。Cu/Mn 母液在标准的诱导阶段和体外梯度中都可选用。</div>';
     h += "</div>";
 
-    // 体外实验阶段
+    // 体外实验阶段：Cu/Mn 双浓度梯度，反应体系 1 mL
     var iv = c.inVitro;
-    var ivCols = 4 + (multiMn ? 1 : 0);
-    h += '<div class="card" id="calcInVitro"><div class="rec-head"><h3>体外实验阶段 · Mn 浓度梯度（反应体系 1 mL）</h3></div>';
+    var ivCols = 5 + (multiCu ? 1 : 0) + (multiMn ? 1 : 0);
+    h += '<div class="card" id="calcInVitro"><div class="rec-head"><h3>体外实验阶段 · Cu / Mn 浓度梯度（反应体系 1 mL）</h3></div>';
     h += '<div class="rec-head calc-iv-head"><span class="small muted">反应体系总体积</span>';
     h += '<input class="inp calc-unit-select" type="number" step="any" min="1" data-calc-ivsetting="volumeUl" value="' + esc(iv.volumeUl) + '"><span class="small muted">µL（默认 1000 = 1 mL）</span>';
-    h += '<span class="small muted">Mn 终浓度单位</span><select class="inp calc-unit-select" data-calc-ivsetting="unit">' + unitOptions(iv.unit) + "</select>";
-    h += '<span class="spacer"></span><button class="btn btn-soft btn-sm" data-calc-add-iv="1">＋ 添加 Mn 梯度组</button></div>';
-    h += '<div class="table-wrap"><table class="rec calc-table' + (multiMn ? " with-stocks" : "") + '"><thead><tr><th>条件名称</th>';
+    h += '<span class="small muted">Cu / Mn 终浓度单位</span><select class="inp calc-unit-select" data-calc-ivsetting="unit">' + unitOptions(iv.unit) + "</select>";
+    h += '<span class="spacer"></span><button class="btn btn-soft btn-sm" data-calc-add-iv="1">＋ 添加体外组</button></div>';
+    h += '<div class="table-wrap"><table class="rec calc-table' + ((multiCu || multiMn) ? " with-stocks" : "") + '"><thead><tr><th>条件名称</th>';
+    if (multiCu) h += "<th>Cu 母液</th>";
+    h += "<th>Cu 终浓度</th>";
     if (multiMn) h += "<th>Mn 母液</th>";
     h += "<th>Mn 终浓度</th><th>重复数（反应数）</th><th></th></tr></thead><tbody>";
     if (!iv.conditions.length) {
-      h += '<tr><td colspan="' + ivCols + '" class="empty-row">还没有体外 Mn 梯度条件，点击“添加 Mn 梯度组”开始</td></tr>';
+      h += '<tr><td colspan="' + ivCols + '" class="empty-row">还没有体外条件，点击“添加体外组”开始</td></tr>';
     }
     iv.conditions.forEach(function (cond) {
       h += "<tr>";
-      h += '<td><input data-calc-iv="' + esc(cond.id) + '" data-iv-field="name" value="' + esc(cond.name) + '" placeholder="如 Mn 0.05"></td>';
+      h += '<td><input data-calc-iv="' + esc(cond.id) + '" data-iv-field="name" value="' + esc(cond.name || "") + '" placeholder="如 Cu0.25-Mn0.1"></td>';
+      if (multiCu) h += '<td><select data-calc-iv="' + esc(cond.id) + '" data-iv-field="cuStockId">' + stockOptions(c.cuStocks || [], cond.cuStockId) + "</select></td>";
+      h += '<td><input type="number" step="any" min="0" data-calc-iv="' + esc(cond.id) + '" data-iv-field="cu" value="' + esc(cond.cu == null ? "" : cond.cu) + '"></td>';
       if (multiMn) h += '<td><select data-calc-iv="' + esc(cond.id) + '" data-iv-field="mnStockId">' + stockOptions(c.mnStocks || [], cond.mnStockId) + "</select></td>";
-      h += '<td><input type="number" step="any" min="0" data-calc-iv="' + esc(cond.id) + '" data-iv-field="mn" value="' + esc(cond.mn) + '"></td>';
+      h += '<td><input type="number" step="any" min="0" data-calc-iv="' + esc(cond.id) + '" data-iv-field="mn" value="' + esc(cond.mn == null ? "" : cond.mn) + '"></td>';
       h += '<td><input type="number" step="1" min="0" data-calc-iv="' + esc(cond.id) + '" data-iv-field="reps" value="' + esc(cond.reps) + '"></td>';
       h += '<td class="del"><button data-calc-del-iv="' + esc(cond.id) + '" title="删除体外条件">✕</button></td>';
       h += "</tr>";
     });
     h += "</tbody></table></div>";
-    h += '<div class="small muted" style="margin-top:8px">每个重复 = 1 个反应体系（默认 1000 µL = 1 mL）；Mn 母液体积 = Mn 终浓度 ÷ Mn 母液浓度 × 反应体系总体积；其余组分按体外实验方案加入并补足至总体积。这里只算 Mn 梯度部分，前期培养体系仍按每瓶 100 mL 计算。</div>';
+    h += '<div class="small muted" style="margin-top:8px">每个重复 = 1 个反应体系（默认总体积 1000 µL = 1 mL）；Cu 母液体积 = Cu 终浓度 ÷ Cu 母液浓度 × 反应体系总体积，Mn 母液同理；其余组分按体外实验方案加入并补足至总体积。这里只算体外 Cu/Mn 梯度，前期诱导培养仍按每瓶 100 mL 计算。</div>';
     h += "</div>";
 
     // 其他参数（折叠）
     h += '<details class="card calc-details"><summary>高级设置（已按实验手册设好，一般不用改）</summary><div class="param-grid" style="margin-top:12px">';
     h += calcParam("诱导阶段 Cu/Mn 终体积校正", '<select class="inp" data-calc-field="volumeMode"><option value="final"' + (c.volumeMode !== "initial" ? " selected" : "") + '>按加样后最终体积精确校正（推荐）</option><option value="initial"' + (c.volumeMode === "initial" ? " selected" : "") + '>按加样前初始体积（简化，与原始记录一致）</option></select>');
     h += calcParam("每瓶培养体积 (mL)", calcField("cultureVol"));
-    h += calcParam("小摇方案", '<select class="inp" data-calc-field="starterMode"><option value="shared"' + (c.starterMode === "shared" ? " selected" : "") + '>共用 1 支实验组小摇 + 1 支空白</option><option value="each"' + (c.starterMode === "each" ? " selected" : "") + '>每个条件各 1 支小摇 + 1 支空白</option></select>');
     h += calcParam("培养基 / 溶液余量 (%)", calcField("margin"));
     h += calcParam("每管小摇 LB (mL)", calcField("smallVolume"));
     h += calcParam("Day1 小摇 LB 最少配制量 (mL)", calcField("smallLbMin"));
@@ -1461,7 +1449,7 @@
     h += calcParam("10 mL 管（支 / 重复）", calcField("tenMlTubePerSample"));
     h += calcParam("15 mL 管（支 / 重复）", calcField("fifteenTubePerSample"));
     h += "</div>";
-    h += '<div class="small muted" style="margin-top:10px">文档给出了 50 mL 圆底管（每 100 mL 分 3 管）、15 mL 过滤管、2 mL 分装管的用途；洗涤体积、10 mL 管数量、50 mL 尖底管数量、每支 2 mL 管装液量文档未写死，这里给了可改的默认值，请按你的实际操作调整。上述体积均为前期培养体系，与体外 1 mL 反应体系无关。</div>';
+    h += '<div class="small muted" style="margin-top:10px">文档给出了 50 mL 圆底管（每 100 mL 分 3 管）、15 mL 过滤管、2 mL 分装管的用途；洗涤体积、10 mL 管数量、50 mL 尖底管数量、每支 2 mL 管装液量文档未写死，这里给了可改的默认值，请按你的实际操作调整。上述体积均为诱导/前期培养体系，与体外 1 mL 反应体系无关。</div>';
     h += "</details>";
 
     // 裂解液配方（折叠）
@@ -1498,37 +1486,37 @@
     var h = "";
 
     h += '<div class="section-title"><h2>计算结果</h2><span class="hint">修改上方输入后结果会自动更新</span></div>';
-    h += '<div class="card calc-summary">诱导表达：共 <b>' + m.condCount + "</b> 个条件、<b>" + m.totalReps + "</b> 个培养重复（瓶），每瓶 <b>" + calcFmt(m.v) + "</b> mL（前期培养保持 100 mL 基准），初始培养总体积 <b>" + calcFmt(m.totalVol) + "</b> mL；小摇共 <b>" + m.nSmall + "</b> 支。<br>体外实验：<b>" + m.ivRows.length + "</b> 个 Mn 梯度条件、<b>" + m.ivTotalReactions + "</b> 个反应，每个反应体系 <b>" + calcFmt(m.ivVol) + " µL（" + calcFmt(m.ivVol / 1000, 4) + " mL）</b>。";
+    h += '<div class="card calc-summary">诱导表达：标准条件 1 个、<b>' + m.totalReps + "</b> 个培养重复（瓶），每瓶 <b>" + calcFmt(m.v) + "</b> mL（前期培养保持 100 mL 基准），初始培养总体积 <b>" + calcFmt(m.totalVol) + "</b> mL；小摇共 <b>" + m.nSmall + "</b> 支。<br>体外实验：<b>" + m.ivRows.length + "</b> 个 Cu/Mn 梯度条件、<b>" + m.ivTotalReactions + "</b> 个反应，每个反应体系 <b>" + calcFmt(m.ivVol) + " µL（" + calcFmt(m.ivVol / 1000, 4) + " mL）</b>。";
     if (m.starterNeed > m.starterAvail + 1e-9) {
       h += '<div class="calc-warn">扩培接种需菌液约 ' + calcFmt(m.starterNeed, 2) + " mL（按 0.1% v/v，即每 100 mL 培养液 100 µL），现有实验组小摇菌液约 " + calcFmt(m.starterAvail, 2) + " mL；请增加小摇体积或管数。</div>";
     }
     h += "</div>";
 
-    // 1. 诱导阶段母液
-    h += '<div class="card"><h3 class="calc-h">1. 诱导表达阶段：Cu / Mn 母液用量（前期培养，100 mL/瓶）</h3>';
+    // 1. 诱导阶段（标准条件）母液
+    h += '<div class="card"><h3 class="calc-h">1. 诱导表达阶段（标准条件）：Cu / Mn 母液用量（前期培养，100 mL/瓶）</h3>';
     var stockLibTxt = function (list) {
       return (list || []).map(function (s) { return (s.label || "母液") + " " + calcFmt(calcNum(s.conc), 4) + " " + s.unit; }).join("；");
     };
-    h += '<div class="small muted">Cu 母液库：' + esc(stockLibTxt(c.cuStocks)) + "；Mn 母液库：" + esc(stockLibTxt(c.mnStocks)) + "；诱导 Mn 终浓度（所有条件相同）：" + calcFmt(m.inductionMn, 4) + " " + esc(unit) + (m.inductionMnStockTxt ? "（母液 " + esc(m.inductionMnStockTxt) + "）" : "") + "；终浓度单位：" + esc(unit) + "；每瓶初始培养体积 " + calcFmt(m.v) + " mL，另加 IPTG " + calcFmt(m.iptgPerFlask, 2) + " µL/瓶。" + (m.volumeMode === "final"
-      ? "Cu/Mn 母液体积按加样后最终体积反算：V终 = (V0 + V_IPTG) ÷ (1 − 终浓度/母液浓度[Cu] − 终浓度/母液浓度[固定 Mn])；每瓶诱导后体积见条件名下方。"
+    h += '<div class="small muted">Cu 母液库：' + esc(stockLibTxt(c.cuStocks)) + "；Mn 母液库：" + esc(stockLibTxt(c.mnStocks)) + "；标准诱导条件（所有瓶相同）：Cu " + calcFmt(m.rows[0] ? m.rows[0].cu : 0, 4) + " " + esc(unit) + (m.standardCuStockTxt ? "（母液 " + esc(m.standardCuStockTxt) + "）" : "") + "、Mn " + calcFmt(m.rows[0] ? m.rows[0].mn : 0, 4) + " " + esc(unit) + (m.standardMnStockTxt ? "（母液 " + esc(m.standardMnStockTxt) + "）" : "") + "；每瓶初始培养体积 " + calcFmt(m.v) + " mL，另加 IPTG " + calcFmt(m.iptgPerFlask, 2) + " µL/瓶。" + (m.volumeMode === "final"
+      ? "Cu/Mn 母液体积按加样后最终体积反算：V终 = (V0 + V_IPTG) ÷ (1 − 终浓度/母液浓度[Cu] − 终浓度/母液浓度[Mn])；每瓶诱导后体积见条件名下方。"
       : "Cu/Mn 母液体积按加样前初始体积计（与原始记录一致）：母液体积 = 终浓度 ÷ 母液浓度 × V0；每瓶诱导后体积仍见条件名下方。") + "</div>";
-    h += '<div class="md-table-wrap"><table class="md-table"><thead><tr><th>条件</th><th>Cu 终浓度</th><th>重复数（瓶）</th><th>Cu 母液 / 瓶</th><th>Cu 小计</th><th>Mn 母液 / 瓶</th><th>Mn 小计</th></tr></thead><tbody>';
+    h += '<div class="md-table-wrap"><table class="md-table"><thead><tr><th>条件</th><th>Cu 终浓度</th><th>Mn 终浓度</th><th>重复数（瓶）</th><th>Cu 母液 / 瓶</th><th>Cu 小计</th><th>Mn 母液 / 瓶</th><th>Mn 小计</th></tr></thead><tbody>';
     var cuTotal = 0, mnTotal = 0, hasBad = false;
     m.rows.forEach(function (r) {
       if (!isFinite(r.cuPer) || !isFinite(r.mnPer)) hasBad = true;
       if (isFinite(r.cuTotal)) cuTotal += r.cuTotal;
       if (isFinite(r.mnTotal)) mnTotal += r.mnTotal;
-      h += "<tr><td>" + esc(r.name) + (isFinite(r.vf) ? "<div class='small muted'>诱导后 " + calcFmt(r.vf, 3) + " mL/瓶</div>" : "") + "</td><td>" + calcFmt(r.cu, 3) + " " + esc(unit) + "</td><td>" + r.reps + "</td>";
+      h += "<tr><td>" + esc(r.name) + (isFinite(r.vf) ? "<div class='small muted'>诱导后 " + calcFmt(r.vf, 3) + " mL/瓶</div>" : "") + "</td><td>" + calcFmt(r.cu, 3) + " " + esc(unit) + "</td><td>" + calcFmt(r.mn, 3) + " " + esc(unit) + "</td><td>" + r.reps + "</td>";
       h += "<td>" + (isFinite(r.cuPer) ? calcFmt(r.cuPer, 2) + " µL<br><span class='small muted'>" + esc(r.cuStockTxt) + "</span>" : "请选择 / 填写 Cu 母液浓度") + "</td><td>" + (isFinite(r.cuTotal) ? calcFmt(r.cuTotal, 2) + " µL" : "—") + "</td>";
-      h += "<td>" + (isFinite(r.mnPer) ? calcFmt(r.mnPer, 2) + " µL<br><span class='small muted'>" + esc(r.mnStockTxt) + "</span>" : "请填写诱导 Mn 母液浓度") + "</td><td>" + (isFinite(r.mnTotal) ? calcFmt(r.mnTotal, 2) + " µL" : "—") + "</td></tr>";
+      h += "<td>" + (isFinite(r.mnPer) ? calcFmt(r.mnPer, 2) + " µL<br><span class='small muted'>" + esc(r.mnStockTxt) + "</span>" : "请选择 / 填写 Mn 母液浓度") + "</td><td>" + (isFinite(r.mnTotal) ? calcFmt(r.mnTotal, 2) + " µL" : "—") + "</td></tr>";
     });
-    if (!m.rows.length) h += '<tr><td colspan="7">还没有诱导条件。</td></tr>';
-    h += '<tr><td colspan="4"><b>合计</b></td><td><b>' + calcUL(cuTotal) + "</b></td><td></td><td><b>" + calcUL(mnTotal) + "</b></td></tr>";
+    if (!m.rows.length) h += '<tr><td colspan="8">还没有标准诱导条件。</td></tr>';
+    h += '<tr><td colspan="4"><b>合计</b></td><td>—</td><td><b>' + calcUL(cuTotal) + "</b></td><td>—</td><td><b>" + calcUL(mnTotal) + "</b></td></tr>";
     h += "</tbody></table></div>";
-    if (hasBad) h += '<div class="calc-warn">诱导条件有无法计算的项：请检查 Cu 母液浓度是否填写、诱导 Mn 母液浓度是否填写，以及终浓度是否低于对应母液浓度。</div>';
+    if (hasBad) h += '<div class="calc-warn">标准诱导条件有无法计算的项：请检查 Cu/Mn 母液浓度是否填写，以及终浓度是否低于对应母液浓度。</div>';
     h += "</div>";
 
-    // 2. 离心管与耗材（前期培养）
+    // 2. 离心管与耗材（诱导/培养）
     h += '<div class="card"><h3 class="calc-h">2. 诱导/培养阶段：离心管与容器需要量</h3>';
     h += '<div class="md-table-wrap"><table class="md-table"><thead><tr><th>耗材</th><th>数量</th><th>计算依据 / 备注</th></tr></thead><tbody>';
     var tubeRows = [
@@ -1537,7 +1525,7 @@
       ["10 mL 离心管（样品转移）", m.tenMl, "每重复 " + calcFmt(calcNum(c.tenMlTubePerSample)) + " 支 × " + m.totalReps + "（文档列有用途但未写数量，默认 1；可改）"],
       ["15 mL 离心管（过滤收集）", m.fifteen, "每重复 " + calcFmt(calcNum(c.fifteenTubePerSample)) + " 支 × " + m.totalReps + "（过滤收集约 " + calcFmt(m.filterVol) + " mL）"],
       ["2 mL 离心管（滤液分装）", m.twoMl, "每重复 ceil(" + calcFmt(m.filterVol) + " mL ÷ " + calcFmt(m.aliquotVol) + " mL/支) = " + m.twoMlPerSample + " 支 × " + m.totalReps + "（分装体积默认 2 mL/支，可改）"],
-      ["接菌管（小摇）", m.starterTubes, c.starterMode === "each" ? "每个条件 1 支 + 1 支空白 = " + m.starterTubes : "1 支实验组 + 1 支空白 = 2 支"],
+      ["接菌管（小摇）", m.starterTubes, "1 支实验组 + 1 支空白 = 2 支"],
       ["100 mL 锥形瓶（Day1 小摇 LB）", m.day1Flasks, "Day1 小摇 LB " + calcFmt(m.day1LB) + " mL，每瓶 ≤ " + calcFmt(calcNum(c.smallFlaskMax) || 30) + " mL"],
       ["100 mL 锥形瓶（固定接菌管）", m.nSmall, "文档：每支接菌管分别放入 1 个 100 mL 锥形瓶"],
       ["250 mL 锥形瓶（Day2 扩培）", m.f250, "每重复每 " + calcFmt(100) + " mL 用 1 个 250 mL 锥形瓶；总培养体积 " + calcFmt(m.totalVol) + " mL"]
@@ -1549,7 +1537,7 @@
     h += '<div class="small muted" style="margin-top:8px">以上数量按诱导/培养阶段“总重复数 ' + m.totalReps + '”计算；枪头盒、灭菌袋等按实际操作另备。</div>';
     h += "</div>";
 
-    // 3. 其他溶液（前期培养）
+    // 3. 其他溶液（诱导/培养）
     h += '<div class="card"><h3 class="calc-h">3. 诱导/培养阶段：除 Cu / Mn 以外的培养基与溶液</h3>';
     h += '<div class="md-table-wrap"><table class="md-table"><thead><tr><th>项目</th><th>Day 1 小摇</th><th>Day 2 扩培</th><th>合计 / 说明</th></tr></thead><tbody>';
     h += "<tr><td>LB 培养基体积</td><td>" + calcFmt(m.day1LB) + " mL</td><td>" + calcFmt(m.day2LB) + " mL</td><td>" + calcFmt(m.day1LB + m.day2LB) + " mL（含 " + calcFmt(calcNum(c.margin)) + "% 余量）</td></tr>";
@@ -1584,36 +1572,38 @@
     // 5. 灭菌时间安排
     h += '<div class="card"><h3 class="calc-h">5. 诱导/培养阶段：什么时候灭菌 / 时间安排</h3><ol class="calc-steps">';
     h += '<li><b>Day 1 小摇前（制备当天）</b>：高压灭菌小摇 LB <b>' + calcFmt(m.day1LB) + " mL</b>（100 mL 锥形瓶 " + m.day1Flasks + " 个，每瓶 ≤ " + calcFmt(calcNum(c.smallFlaskMax) || 30) + " mL）；同时把枪头盒、接菌管 " + m.starterTubes + " 支、50 mL 圆底管、50 mL 尖底管、10 mL 管、2 mL 管、15 mL 管按上方数量分装灭菌。121 ℃、103.4 kPa，约 1 h；压力归零且温度低于 90 ℃ 再开盖，冷却到不烫手后加入 KA 和菌液。KA、菌液、IPTG、Cu/Mn 母液不进灭菌锅。</li>";
-    h += '<li><b>Day 2 上午</b>：配制扩培 LB <b>' + calcFmt(m.day2LB) + " mL</b>，分装到 250 mL 锥形瓶 <b>" + m.f250 + " 个</b>（按每瓶 " + calcFmt(m.v) + " mL 培养体积）；121 ℃、103.4 kPa 灭菌约 1 h。冷却后每瓶加 KA 与菌液，37 ℃、150 rpm 培养 4 h；随后加入 IPTG、Cu 母液与固定 Mn 母液（用量见上表），改为 24 ℃、20 h（转速 150 rpm 待核实）。</li>";
+    h += '<li><b>Day 2 上午</b>：配制扩培 LB <b>' + calcFmt(m.day2LB) + " mL</b>，分装到 250 mL 锥形瓶 <b>" + m.f250 + " 个</b>（按每瓶 " + calcFmt(m.v) + " mL 培养体积）；121 ℃、103.4 kPa 灭菌约 1 h。冷却后每瓶加 KA 与菌液，37 ℃、150 rpm 培养 4 h；随后加入 IPTG、标准条件 Cu 母液与 Mn 母液（用量见上表），改为 24 ℃、20 h（转速 150 rpm 待核实）。</li>";
     h += '<li><b>Day 3 收菌前</b>：0.9% NaCl 洗菌液和裂解液提前准备好；若需无菌，建议提前一天配制并高压灭菌或用 0.22 µm 滤膜过滤。PMSF、溶菌酶、IPTG、抗生素、Cu/Mn 母液不要高压灭菌（现配或过滤除菌）。</li>';
     h += '<li><b>通用</b>：液体容器不得密闭灭菌；灭菌程序结束、压力归零且温度低于 90 ℃再开盖；热培养基不得摇晃或急取。首次使用灭菌锅/离心机/超声仪前完成设备培训。</li>';
     h += "</ol></div>";
 
-    // 6. 体外实验阶段（Mn 浓度梯度，1 mL 反应体系）
-    h += '<div class="card"><h3 class="calc-h">6. 体外实验阶段：Mn 浓度梯度（反应体系 1 mL = 1000 µL 基准）</h3>';
-    h += '<div class="small muted">Mn 母液库：' + esc(stockLibTxt(c.mnStocks)) + "；体外 Mn 终浓度单位：" + esc(m.ivUnit) + "；每个反应体系总体积：<b>" + calcFmt(m.ivVol) + " µL</b>（" + calcFmt(m.ivVol / 1000, 4) + " mL）。Mn 母液体积 = Mn 终浓度 ÷ Mn 母液浓度 × 反应体系总体积；其余组分按体外实验方案加入，并用缓冲液补足至 " + calcFmt(m.ivVol) + " µL/反应。</div>";
-    h += '<div class="md-table-wrap"><table class="md-table"><thead><tr><th>条件</th><th>Mn 母液（浓度）</th><th>Mn 终浓度</th><th>反应数</th><th>Mn 母液 / 反应</th><th>Mn 小计</th></tr></thead><tbody>';
+    // 6. 体外实验阶段（Cu/Mn 浓度梯度，1 mL 反应体系）
+    h += '<div class="card"><h3 class="calc-h">6. 体外实验阶段：Cu / Mn 浓度梯度（反应体系 1 mL = 1000 µL 基准）</h3>';
+    h += '<div class="small muted">Cu 母液库：' + esc(stockLibTxt(c.cuStocks)) + "；Mn 母液库：" + esc(stockLibTxt(c.mnStocks)) + "；体外 Cu/Mn 终浓度单位：" + esc(m.ivUnit) + "；每个反应体系总体积：<b>" + calcFmt(m.ivVol) + " µL</b>（" + calcFmt(m.ivVol / 1000, 4) + " mL）。Cu 母液体积 = Cu 终浓度 ÷ Cu 母液浓度 × 反应体系总体积；Mn 母液同理；其余组分按体外实验方案加入，并用缓冲液补足至 " + calcFmt(m.ivVol) + " µL/反应。</div>";
+    h += '<div class="md-table-wrap"><table class="md-table"><thead><tr><th>条件</th><th>Cu 终浓度</th><th>Mn 终浓度</th><th>反应数</th><th>Cu 母液 / 反应</th><th>Cu 小计</th><th>Mn 母液 / 反应</th><th>Mn 小计</th></tr></thead><tbody>';
     var ivBad = false;
     m.ivRows.forEach(function (r) {
-      if (!isFinite(r.mnPer)) ivBad = true;
-      h += "<tr><td>" + esc(r.name) + "</td><td>" + (r.mnStockTxt ? esc(r.mnStockTxt) : "—") + "</td><td>" + calcFmt(r.mn, 4) + " " + esc(m.ivUnit) + "</td><td>" + r.reps + "</td>";
-      h += "<td>" + (isFinite(r.mnPer) ? calcFmt(r.mnPer, 2) + " µL" : "请选择 / 填写 Mn 母液浓度") + "</td><td>" + (isFinite(r.mnTotal) ? calcFmt(r.mnTotal, 2) + " µL" : "—") + "</td></tr>";
+      if (!isFinite(r.cuPer) || !isFinite(r.mnPer)) ivBad = true;
+      h += "<tr><td>" + esc(r.name) + "</td><td>" + calcFmt(r.cu, 4) + " " + esc(m.ivUnit) + "</td><td>" + calcFmt(r.mn, 4) + " " + esc(m.ivUnit) + "</td><td>" + r.reps + "</td>";
+      h += "<td>" + (isFinite(r.cuPer) ? calcFmt(r.cuPer, 2) + " µL<br><span class='small muted'>" + esc(r.cuStockTxt) + "</span>" : "请选择 / 填写 Cu 母液浓度") + "</td><td>" + (isFinite(r.cuTotal) ? calcFmt(r.cuTotal, 2) + " µL" : "—") + "</td>";
+      h += "<td>" + (isFinite(r.mnPer) ? calcFmt(r.mnPer, 2) + " µL<br><span class='small muted'>" + esc(r.mnStockTxt) + "</span>" : "请选择 / 填写 Mn 母液浓度") + "</td><td>" + (isFinite(r.mnTotal) ? calcFmt(r.mnTotal, 2) + " µL" : "—") + "</td></tr>";
     });
-    if (!m.ivRows.length) h += '<tr><td colspan="6">还没有体外 Mn 梯度条件。</td></tr>';
-    h += '<tr><td colspan="3"><b>合计</b></td><td><b>' + m.ivTotalReactions + "</b></td><td>—</td><td><b>" + calcUL(m.ivMnTotal) + "</b></td></tr>";
+    if (!m.ivRows.length) h += '<tr><td colspan="8">还没有体外 Cu/Mn 梯度条件。</td></tr>';
+    h += '<tr><td colspan="4"><b>合计</b></td><td>—</td><td><b>' + calcUL(m.ivCuTotal) + "</b></td><td>—</td><td><b>" + calcUL(m.ivMnTotal) + "</b></td></tr>";
     h += "</tbody></table></div>";
-    if (ivBad) h += '<div class="calc-warn">体外 Mn 梯度有条件的终浓度大于 0，但对应 Mn 母液未填浓度；请在母液库中填写。</div>';
-    h += '<div class="small muted" style="margin-top:8px">体外总反应数 <b>' + m.ivTotalReactions + "</b> 个，总反应体系体积 <b>" + calcFmt(m.ivTotalVolUl, 1) + " µL</b> = " + calcFmt(m.ivTotalVolUl / 1000, 4) + " mL（每反应 " + calcFmt(m.ivVol) + " µL）；Mn 母液合计 <b>" + calcUL(m.ivMnTotal) + "</b>。</div>";
+    if (ivBad) h += '<div class="calc-warn">体外条件有无法计算的项：请检查 Cu/Mn 母液浓度是否填写，以及终浓度是否对应母液。<br></div>';
+    if (m.ivOver) h += '<div class="calc-warn">有体外条件的“Cu 母液 + Mn 母液”体积之和超过单个反应体系总体积，请检查终浓度或母液浓度。</div>';
+    h += '<div class="small muted" style="margin-top:8px">体外总反应数 <b>' + m.ivTotalReactions + "</b> 个，总反应体系体积 <b>" + calcFmt(m.ivTotalVolUl, 1) + " µL</b> = " + calcFmt(m.ivTotalVolUl / 1000, 4) + " mL（每反应 " + calcFmt(m.ivVol) + " µL）；Cu 母液合计 <b>" + calcUL(m.ivCuTotal) + "</b>，Mn 母液合计 <b>" + calcUL(m.ivMnTotal) + "</b>。</div>";
     h += "</div>";
 
     // 7. 备注
     h += '<div class="card"><h3 class="calc-h">7. 假设与待核实</h3><ul class="small calc-notes">';
-    h += "<li>诱导阶段最终体积：每瓶初始培养体积 + IPTG 体积 + Cu 母液体积 + 固定 Mn 母液体积（例如 100 mL 培养液加 IPTG 47.62 µL、Cu 0.25 mM（母液 0.25 M）约 100.25 µL、固定 Mn 0.1 mM（母液 0.1 M）约 100.25 µL → 诱导后约 100.248 mL/瓶）。默认按“加样后最终体积”反算 Cu/Mn 母液（精确模式）；如果按原始记录的“每 100 mL 加 100 µL”简化计算，可在高级设置切换。</li>";
+    h += "<li>诱导表达阶段只有一个标准条件（Cu/Mn 固定，不设浓度梯度），前期培养仍按每瓶 100 mL 计算；不同 Cu/Mn 浓度梯度全部在体外实验阶段按每反应 1 mL（1000 µL）反应体系单独计算，不改变前期培养的 100 mL。</li>";
+    h += "<li>诱导阶段最终体积：每瓶初始培养体积 + IPTG 体积 + Cu 母液体积 + Mn 母液体积（例如 100 mL 培养液加 IPTG 47.62 µL、Cu 0.25 mM（母液 0.25 M）约 100.25 µL、Mn 0.1 mM（母液 0.1 M）约 100.25 µL → 诱导后约 100.248 mL/瓶）。默认按“加样后最终体积”反算 Cu/Mn 母液（精确模式）；如果按原始记录的“每 100 mL 加 100 µL”简化计算，可在高级设置切换。</li>";
     h += "<li>IPTG 仍按原记录的 47.62 µL/100 mL 加入（母液 0.4 M）。这个量在 100 mL 体系中终浓度约 0.19 mM（加样后约 0.190 mM），不是 0.2 mM；原记录本身已标注 0.4 M 与 47.62 µL 不匹配。若你想要别的 IPTG 终浓度，请先核对目标值（例如目标 0.2 mM、母液 0.4 M 时，按最终体积约需 50.1 µL/瓶）。</li>";
-    h += "<li>不同 Mn 浓度梯度已从诱导表达阶段移到“体外实验阶段”：诱导阶段的 Mn 为所有条件相同的固定值（默认 0.1 mM，与原记录一致），Cu 浓度仍可按条件变化；体外 Mn 梯度按每个反应 1 mL（1000 µL）反应体系单独计算，不会改变前期培养的每瓶 100 mL。</li>";
-    h += "<li>体外阶段：Mn 母液体积 = Mn 终浓度 ÷ Mn 母液浓度 × 反应体系总体积（默认 1000 µL）；其余组分按你们的体外方案加入并补足到总体积。若反应体系体积有变化，可在“体外实验阶段”卡片里修改。</li>";
+    h += "<li>体外阶段：Cu/Mn 母液体积 = 终浓度 ÷ 母液浓度 × 反应体系总体积（默认 1000 µL = 1 mL）；其余组分按你们的体外方案加入并补足到总体积。反应体系体积可在“体外实验阶段”卡片里修改。</li>";
     h += "<li>洗涤体积（默认 10 mL/管/次）、洗涤管数（3 管/重复）、10 mL 管数量（1 支/重复）、50 mL 尖底管数量（2 支/重复）、每支 2 mL 管分装量（2 mL）在手册中没有写明固定数值，按默认假设计算，可在“高级设置”里改。</li>";
-    h += "<li>“余量”只加到需要配制的培养基/洗菌液/裂解液总体积中，不改变每瓶加样量；诱导阶段 Cu/Mn 母液体积按该条件的终浓度反算。</li>";
+    h += "<li>“余量”只加到需要配制的培养基/洗菌液/裂解液总体积中，不改变每瓶加样量；诱导阶段 Cu/Mn 母液体积按标准条件的终浓度反算。</li>";
     h += "<li>HEPES、NaCl 等裂解液组分在手册的 Lysis buffer 配方中标记为待核实；本计算器按你填写的配方计算，不会替你假设浓度。</li>";
     h += "</ul></div>";
 
@@ -1935,9 +1925,12 @@
         var rem = state.calc[dkind === "cu" ? "cuStocks" : "mnStocks"];
         var fb = rem.length ? rem[0].id : "";
         if (dkind === "cu") {
-          state.calc.conditions.forEach(function (cond) { if (cond.cuStockId === dsid) cond.cuStockId = fb; });
+          if (state.calc.standard && state.calc.standard.cuStockId === dsid) state.calc.standard.cuStockId = fb;
+          if (state.calc.inVitro && Array.isArray(state.calc.inVitro.conditions)) {
+            state.calc.inVitro.conditions.forEach(function (cond) { if (cond.cuStockId === dsid) cond.cuStockId = fb; });
+          }
         } else {
-          if (state.calc.inductionMnStockId === dsid) state.calc.inductionMnStockId = fb;
+          if (state.calc.standard && state.calc.standard.mnStockId === dsid) state.calc.standard.mnStockId = fb;
           if (state.calc.inVitro && Array.isArray(state.calc.inVitro.conditions)) {
             state.calc.inVitro.conditions.forEach(function (cond) { if (cond.mnStockId === dsid) cond.mnStockId = fb; });
           }
@@ -1947,37 +1940,14 @@
         return;
       }
 
-      /* ---------- 用量计算：增删条件 / 配方组分 ---------- */
-      var calcAddCond = t.closest("[data-calc-add-cond]");
-      if (calcAddCond) {
-        var fcu = state.calc.cuStocks.length ? state.calc.cuStocks[0].id : "";
-        state.calc.conditions.push({ id: uid(), name: "条件" + (state.calc.conditions.length + 1), cu: "0", reps: "1", cuStockId: fcu });
-        renderCalc();
-        scheduleSave();
-        return;
-      }
-      var calcAddBlank = t.closest("[data-calc-add-blank]");
-      if (calcAddBlank) {
-        var bcu = state.calc.cuStocks.length ? state.calc.cuStocks[0].id : "";
-        state.calc.conditions.push({ id: uid(), name: "空白对照", cu: "0", reps: "1", cuStockId: bcu });
-        renderCalc();
-        scheduleSave();
-        return;
-      }
-      var calcDelCond = t.closest("[data-calc-del-cond]");
-      if (calcDelCond) {
-        var delCondId = calcDelCond.dataset.calcDelCond;
-        state.calc.conditions = state.calc.conditions.filter(function (x) { return x.id !== delCondId; });
-        renderCalc();
-        scheduleSave();
-        return;
-      }
+      /* ---------- 用量计算：体外组 / 配方组分增删 ---------- */
       var calcAddIv = t.closest("[data-calc-add-iv]");
       if (calcAddIv) {
         if (!state.calc.inVitro) state.calc.inVitro = { volumeUl: "1000", unit: "mM", conditions: [] };
         if (!Array.isArray(state.calc.inVitro.conditions)) state.calc.inVitro.conditions = [];
+        var fvcu = state.calc.cuStocks.length ? state.calc.cuStocks[0].id : "";
         var fvmn = state.calc.mnStocks.length ? state.calc.mnStocks[0].id : "";
-        state.calc.inVitro.conditions.push({ id: uid(), name: "体外 Mn 组" + (state.calc.inVitro.conditions.length + 1), mn: "0", reps: "1", mnStockId: fvmn });
+        state.calc.inVitro.conditions.push({ id: uid(), name: "体外组" + (state.calc.inVitro.conditions.length + 1), cu: "0", mn: "0", reps: "1", cuStockId: fvcu, mnStockId: fvmn });
         renderCalc();
         scheduleSave();
         return;
@@ -2053,6 +2023,15 @@
       return;
     }
 
+    // 用量计算：诱导表达阶段标准条件
+    if (t.dataset.calcStd !== undefined) {
+      if (!state.calc.standard) state.calc.standard = {};
+      state.calc.standard[t.dataset.calcStd] = t.value;
+      scheduleSave();
+      renderCalcResults();
+      return;
+    }
+
     // 用量计算：母液库行
     if (t.dataset.calcStock !== undefined && t.dataset.stockId !== undefined && t.dataset.stockField !== undefined) {
       var stockList = t.dataset.calcStock === "cu" ? state.calc.cuStocks : state.calc.mnStocks;
@@ -2063,16 +2042,7 @@
       return;
     }
 
-    // 用量计算：条件行
-    if (t.dataset.calcCond !== undefined && t.dataset.condField !== undefined) {
-      var condRow = (state.calc.conditions || []).find(function (x) { return x.id === t.dataset.calcCond; });
-      if (condRow) condRow[t.dataset.condField] = t.value;
-      scheduleSave();
-      renderCalcResults();
-      return;
-    }
-
-    // 用量计算：体外实验阶段设置（反应体系总体积、Mn 单位）
+    // 用量计算：体外实验阶段设置（反应体系总体积、Cu/Mn 终浓度单位）
     if (t.dataset.calcIvSetting !== undefined) {
       if (!state.calc.inVitro) state.calc.inVitro = { volumeUl: "1000", unit: "mM", conditions: [] };
       state.calc.inVitro[t.dataset.calcIvSetting] = t.value;
